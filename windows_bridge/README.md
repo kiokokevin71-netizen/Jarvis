@@ -45,6 +45,8 @@ The current Android Mt5BridgeApi.kt has not yet declared calls for execution arm
 
 ## API
 Except GET /health, all routes require Authorization: Bearer <token>.
+- GET /api/v1/bridge/status
+- GET /api/v1/account/status (read-only; does not re-authenticate or disarm)
 - POST /api/v1/account/verify
 - GET /api/v1/symbol/resolve?preferred=XAUUSD
 - GET /api/v1/market/tick?symbol=XAUUSD
