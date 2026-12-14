@@ -402,7 +402,7 @@ def close_position(p,deviation):
     req={"action":mt5.TRADE_ACTION_DEAL,"position":int(p.ticket),"symbol":p.symbol,
          "volume":float(p.volume),"type":mt5.ORDER_TYPE_BUY if buy else mt5.ORDER_TYPE_SELL,
          "price":float(t.ask if buy else t.bid),"deviation":int(deviation),"magic":MAGIC,
-         "comment":"JARVIS_CLOSE","type_time":mt5.ORDER_TIME_GTC,"type_filling":s.filling_mode}
+         "comment":"JARVIS_CLOSE","type_time":mt5.ORDER_TIME_GTC,"type_filling":filling_type(s)}
     result=mt5.order_send(req)
     if result is None or result.retcode not in (mt5.TRADE_RETCODE_DONE,mt5.TRADE_RETCODE_DONE_PARTIAL):
         raise RuntimeError("Close rejected for "+str(p.ticket)+": "+str(getattr(result,"comment",mt5.last_error())))
@@ -412,7 +412,9 @@ def close_position(p,deviation):
 def close_all(req: CloseRequest):
     with lock:
         verified_account()
-        rows=mt5.positions_get() or []
+        rows=mt5.positions_get()
+        if rows is None:
+            raise HTTPException(503, "Position query failed before close-all: " + str(mt5.last_error()))
         targets=[p for p in rows if int(p.magic)==MAGIC and
                  (req.basket_id is None or str(p.comment or "").startswith("J:"+req.basket_id[:12]+":"))]
         closed, pnl, swap, errors=[],0.0,0.0,[]
@@ -423,7 +425,10 @@ def close_all(req: CloseRequest):
                 pnl += float(getattr(result,"profit",0.0) or 0.0)
                 swap += float(p.swap)
             except Exception as exc: errors.append(str(exc))
-        remaining=mt5.positions_get() or []
+        remaining=mt5.positions_get()
+        if remaining is None:
+            errors.append("Could not verify remaining positions: " + str(mt5.last_error()))
+            remaining=[]
         count=sum(1 for p in remaining if int(p.magic)==MAGIC and
                   (req.basket_id is None or str(p.comment or "").startswith("J:"+req.basket_id[:12]+":")))
         return {"success":not errors and count==0,"closed_tickets":closed,"average_exit_price":0.0,
