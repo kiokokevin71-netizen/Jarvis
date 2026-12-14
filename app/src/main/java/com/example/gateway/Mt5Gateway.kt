@@ -24,6 +24,8 @@ data class BasketExecutionResult(
 
 data class BridgeConnectionStatus(
     val status: String,
+    val service: String,
+    val port: Int,
     val mt5Initialized: Boolean,
     val mt5Connected: Boolean,
     val executionArmed: Boolean,
