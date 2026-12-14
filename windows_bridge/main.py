@@ -49,11 +49,15 @@ def verified_account():
 
 def armed_account():
     info = verified_account()
+    terminal = mt5.terminal_info()
     if not armed or armed_identity != identity(info):
         raise HTTPException(423, "Execution is DISARMED. Explicit DEMO authorization required.")
     if info.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
         disarm()
         raise HTTPException(403, "Only DEMO execution is enabled.")
+    if terminal is None or not terminal.connected or not terminal.trade_allowed or not info.trade_allowed:
+        disarm()
+        raise HTTPException(403, "MT5 terminal disconnected or trading permission revoked; bridge auto-disarmed.")
     return info
 
 def get_symbol(name: str):
@@ -278,6 +282,9 @@ def disarm_route():
 @app.get("/api/v1/execution/status", dependencies=[Depends(auth)])
 def execution_status():
     info = verified_account()
+    terminal = mt5.terminal_info()
+    if terminal is None or not terminal.connected or not terminal.trade_allowed or not info.trade_allowed:
+        disarm()
     return {"armed":bool(armed and armed_identity == identity(info)),
             "environment":"DEMO","login":str(info.login),"server":str(info.server)}
 
@@ -314,7 +321,7 @@ def basket_open(req: BasketRequest):
         try:
             for i in range(req.position_count):
                 r = send_order(req.symbol,direction,req.lot_per_position,req.max_slippage_points,
-                               "J:"+req.basket_id[:12]+":"+str(i+1))
+                               "J:"+req.basket_id[:24]+":"+str(i+1))
                 opened.append(int(r.order))
             rows = mt5.positions_get(symbol=req.symbol) or []
             comments = {"J:"+req.basket_id[:12]+":"+str(i+1) for i in range(req.position_count)}
