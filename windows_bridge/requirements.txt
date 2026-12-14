@@ -1,5 +1,5 @@
 fastapi==0.115.12
 uvicorn[standard]==0.34.2
-MetaTrader5==5.0.5120
+MetaTrader5==5.0.6231
 python-dotenv==1.1.0
 pydantic==2.11.4
