@@ -1,0 +1,61 @@
+# Jarvis Windows MT5 Bridge
+
+Local Windows adapter for the Jarvis Android client and one MetaTrader 5 desktop terminal. The service listens on TCP port 8000, authenticates every API route except health, and is restricted to DEMO execution.
+
+## Requirements
+- Windows 10/11 x64
+- 64-bit Python 3.12
+- MetaTrader 5 desktop installed and logged into the intended DEMO account
+- Tailscale connected on Windows and Android
+
+## Install and run
+1. Extract this directory to a stable location, e.g. C:\Jarvis\windows_bridge.
+2. Open MT5 and log into the intended DEMO account.
+3. Connect Tailscale on the Windows PC.
+4. Open PowerShell in this directory and run:
+
+   \`\`\`powershell
+   Set-ExecutionPolicy -Scope Process Bypass
+   .\install.ps1
+   .\start.ps1
+   \`\`\`
+
+5. start.ps1 prints the local URL, Tailscale URL with explicit :8000, health URL, and bearer token.
+6. Configure the Android MT5 bridge profile with the Tailscale URL (e.g. http://100.x.y.z:8000/) and token.
+
+The installer generates a cryptographically strong token once. Existing .env is preserved on later installs. The token is stored only in the local ignored .env file. Never commit, screenshot, or share it. Rotate it locally if exposed.
+
+## Network security
+- Use only over the private Tailscale network.
+- Do not configure router port forwarding or expose TCP 8000 to the public internet.
+- Restrict Windows Firewall inbound TCP 8000 to the Tailscale interface/address range.
+- HTTP is used within the private tailnet; this is not a public TLS service.
+
+## Execution safety
+- Bridge starts DISARMED on every process start.
+- Only a verified DEMO account can be armed; LIVE/REAL verification is rejected.
+- Re-verification and shutdown clear authorization.
+- Basket open is blocked until an explicit DEMO arm request.
+- close_all is limited to positions with the configured Jarvis magic number.
+- Multi-order basket opening is not atomic. A failed basket triggers best-effort rollback; reconcile the MT5 terminal before retrying.
+- Do not raise lot limits or remove the disarm interlock to make a connection test pass.
+
+## Android integration status
+The current Android Mt5BridgeApi.kt has not yet declared calls for execution arm/disarm/status. Consequently, the current app cannot arm this bridge and basket-open will correctly return HTTP 423 until Android integration is implemented and tested. The bridge is not production-ready for unattended trading merely because the API starts.
+
+## API
+Except GET /health, all routes require Authorization: Bearer <token>.
+- POST /api/v1/account/verify
+- GET /api/v1/symbol/resolve?preferred=XAUUSD
+- GET /api/v1/market/tick?symbol=XAUUSD
+- GET /api/v1/market/candles?symbol=XAUUSD&timeframe=M1&count=120
+- GET /api/v1/positions
+- GET /api/v1/orders
+- POST /api/v1/calc_profit
+- POST /api/v1/execution/arm
+- POST /api/v1/execution/disarm
+- GET /api/v1/execution/status
+- POST /api/v1/basket/open
+- POST /api/v1/basket/close_all
+
+Health: http://127.0.0.1:8000/health
