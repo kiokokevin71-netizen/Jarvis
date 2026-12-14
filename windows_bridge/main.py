@@ -152,6 +152,30 @@ def verify(req: VerifyRequest):
                 "terminal_available": True, "terminal_connected": bool(terminal.connected),
                 "resolved_gold_symbol": gold, "symbol_spec": spec(gold) if gold else None}
 
+@app.get("/api/v1/bridge/status", dependencies=[Depends(auth)])
+def bridge_status():
+    terminal, info = mt5.terminal_info(), mt5.account_info()
+    return {"status": "ok", "service": "jarvis-mt5-bridge", "port": 8000,
+            "mt5_initialized": bool(terminal),
+            "mt5_connected": bool(info and terminal and terminal.connected),
+            "execution_armed": bool(armed), "mode": "DEMO_ONLY",
+            "timestamp_ms": int(time.time() * 1000)}
+
+@app.get("/api/v1/account/status", dependencies=[Depends(auth)])
+def account_status():
+    info = verified_account()
+    terminal = mt5.terminal_info()
+    gold = resolve("XAUUSD", required=False)
+    return {"login": str(info.login), "broker": str(info.company), "server": str(info.server),
+            "is_real_account": False, "currency": str(info.currency), "balance": float(info.balance),
+            "equity": float(info.equity), "margin": float(info.margin), "free_margin": float(info.margin_free),
+            "margin_level_pct": float(info.margin_level or 0), "leverage": int(info.leverage),
+            "margin_mode": "HEDGING" if info.margin_mode == mt5.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING else "NETTING",
+            "trade_allowed": bool(info.trade_allowed and terminal and terminal.trade_allowed),
+            "terminal_available": terminal is not None,
+            "terminal_connected": bool(terminal and terminal.connected),
+            "resolved_gold_symbol": gold, "symbol_spec": spec(gold) if gold else None}
+
 @app.get("/api/v1/symbol/resolve", dependencies=[Depends(auth)])
 def symbol_resolve(preferred: str = "XAUUSD"):
     verified_account()
