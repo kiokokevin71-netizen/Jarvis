@@ -217,7 +217,10 @@ def candles(symbol: str, timeframe: str = "M1", count: int = Query(120, ge=2, le
              "is_closed":int(r["time"]) < now-TF_SECONDS[tf_name]} for r in rates]
 
 def pos_dto(p):
-    return {"ticket":int(p.ticket), "basket_id":str(p.comment or ""), "symbol":str(p.symbol),
+    comment = str(p.comment or "")
+    parts = comment.split(":")
+    basket_id = parts[1] if len(parts) >= 3 and parts[0] == "J" else comment
+    return {"ticket":int(p.ticket), "basket_id":basket_id, "symbol":str(p.symbol),
             "direction":"BUY" if p.type == mt5.POSITION_TYPE_BUY else "SELL",
             "lot_size":float(p.volume), "open_price":float(p.price_open),
             "current_price":float(p.price_current), "floating_profit":float(p.profit),
@@ -260,8 +263,9 @@ def arm(payload: dict):
         info = verified_account()
         if payload.get("environment") != "DEMO" or int(payload.get("login",-1)) != int(info.login) or payload.get("server") != info.server:
             raise HTTPException(403, "Authorization identity/environment mismatch.")
-        if info.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO or not info.trade_allowed:
-            raise HTTPException(403, "Account is not eligible for DEMO execution.")
+        terminal = mt5.terminal_info()
+        if info.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO or not info.trade_allowed or terminal is None or not terminal.trade_allowed:
+            raise HTTPException(403, "Account/terminal is not eligible for DEMO execution.")
         armed, armed_identity = True, identity(info)
         return {"armed":True,"environment":"DEMO","login":str(info.login),"server":str(info.server)}
 
@@ -310,15 +314,15 @@ def basket_open(req: BasketRequest):
         try:
             for i in range(req.position_count):
                 r = send_order(req.symbol,direction,req.lot_per_position,req.max_slippage_points,
-                               "J:"+req.basket_id+":"+str(i+1))
+                               "J:"+req.basket_id[:12]+":"+str(i+1))
                 opened.append(int(r.order))
             rows = mt5.positions_get(symbol=req.symbol) or []
-            comments = {"J:"+req.basket_id+":"+str(i+1) for i in range(req.position_count)}
+            comments = {"J:"+req.basket_id[:12]+":"+str(i+1) for i in range(req.position_count)}
             return {"success":True,"positions":[pos_dto(p) for p in rows if p.comment in comments],
                     "error_message":None}
         except Exception as exc:
             for p in (mt5.positions_get(symbol=req.symbol) or []):
-                if int(p.magic)==MAGIC and str(p.comment).startswith("J:"+req.basket_id+":"):
+                if int(p.magic)==MAGIC and str(p.comment).startswith("J:"+req.basket_id[:12]+":"):
                     try: close_position(p,req.max_slippage_points)
                     except Exception: log.exception("Rollback close failed for ticket %s",p.ticket)
             raise HTTPException(502,"Basket failed; rollback attempted. Reconcile MT5 before retrying: "+str(exc))
@@ -342,7 +346,7 @@ def close_all(req: CloseRequest):
         verified_account()
         rows=mt5.positions_get() or []
         targets=[p for p in rows if int(p.magic)==MAGIC and
-                 (req.basket_id is None or str(p.comment or "").startswith("J:"+req.basket_id+":"))]
+                 (req.basket_id is None or str(p.comment or "").startswith("J:"+req.basket_id[:12]+":"))]
         closed, pnl, swap, errors=[],0.0,0.0,[]
         for p in targets:
             try:
@@ -353,7 +357,7 @@ def close_all(req: CloseRequest):
             except Exception as exc: errors.append(str(exc))
         remaining=mt5.positions_get() or []
         count=sum(1 for p in remaining if int(p.magic)==MAGIC and
-                  (req.basket_id is None or str(p.comment or "").startswith("J:"+req.basket_id+":")))
+                  (req.basket_id is None or str(p.comment or "").startswith("J:"+req.basket_id[:12]+":")))
         return {"success":not errors and count==0,"closed_tickets":closed,"average_exit_price":0.0,
                 "total_realized_pnl":pnl,"total_commission":0.0,"total_swap":swap,
                 "remaining_open_count":count,"error_message":"; ".join(errors) or None}
