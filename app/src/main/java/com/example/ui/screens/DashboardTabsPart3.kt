@@ -362,7 +362,7 @@ fun SettingsTab(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Real Broker Execution: Connect any MT5 Demo or Live broker account via MT5 BRIDGE. Simulation mode runs local XAUUSD Demo execution for offline verification.",
+                    text = "Windows MT5 Bridge: DEMO accounts only in this release. Enter the Windows Tailscale URL and bearer token in the account profile, then Test Bridge and Verify. LIVE execution is disabled on this bridge.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
