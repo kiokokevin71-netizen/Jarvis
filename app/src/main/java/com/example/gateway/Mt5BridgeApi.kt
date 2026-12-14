@@ -98,6 +98,8 @@ data class BridgeStatusDto(
 ) {
     fun toDomain() = BridgeConnectionStatus(
         status = status,
+        service = service,
+        port = port,
         mt5Initialized = mt5_initialized,
         mt5Connected = mt5_connected,
         executionArmed = execution_armed,
