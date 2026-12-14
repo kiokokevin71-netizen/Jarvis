@@ -1600,7 +1600,6 @@ class TradingCoordinator(
                     "Bridge account status became unavailable; execution authorization revoked.",
                     timeProviderMs()
                 )
-                gateway.disarmExecution()
             }
             _state.update { cur ->
                 val prevTel = cur.profileTelemetries[env] ?: ProfileTelemetry(env)
