@@ -14,6 +14,9 @@ MAGIC = int(os.getenv("JARVIS_MAGIC", "7121401"))
 MAX_POSITIONS = int(os.getenv("MAX_BASKET_POSITIONS", "10"))
 MAX_LOT = float(os.getenv("MAX_LOT_PER_POSITION", "0.10"))
 MAX_SLIPPAGE = int(os.getenv("MAX_SLIPPAGE_POINTS", "100"))
+# Existing Android builds verify the DEMO account before sending basket requests.
+# Auto-arm only that freshly verified DEMO session; process startup remains DISARMED.
+AUTO_ARM_DEMO_AFTER_VERIFY = os.getenv("AUTO_ARM_DEMO_AFTER_VERIFY", "true").strip().lower() in ("1", "true", "yes", "on")
 MT5_PATH = os.getenv("MT5_PATH", "").strip()
 lock = threading.RLock()
 verified = None
@@ -125,7 +128,7 @@ def health():
 
 @app.post("/api/v1/account/verify", dependencies=[Depends(auth)])
 def verify(req: VerifyRequest):
-    global verified
+    global verified, armed, armed_identity
     with lock:
         disarm()
         verified = None
@@ -146,6 +149,13 @@ def verify(req: VerifyRequest):
         if req.broker and req.broker.lower() not in str(info.company).lower():
             raise HTTPException(403, "Broker/company identity mismatch.")
         verified = {"identity": identity(info), "verified_at": int(time.time())}
+        # Compatibility mode for the already-installed Android client: a successful fresh
+        # DEMO verification authorizes automatic basket requests without an app rebuild.
+        # Never arm if MT5 is disconnected or trading permissions are unavailable.
+        if AUTO_ARM_DEMO_AFTER_VERIFY and terminal.connected and terminal.trade_allowed and info.trade_allowed:
+            armed, armed_identity = True, identity(info)
+        else:
+            disarm()
         gold = resolve("XAUUSD", required=False)
         return {"login": str(info.login), "broker": str(info.company), "server": str(info.server),
                 "is_real_account": False, "currency": str(info.currency), "balance": float(info.balance),
