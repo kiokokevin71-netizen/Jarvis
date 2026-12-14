@@ -1,0 +1,977 @@
+# MASTER ENGINEERING PROMPT: JARVIS
+## Build a Fully Autonomous, Adaptive MT5 Gold Trading Agent
+
+You are a senior quantitative trading systems architect, algorithmic trading engineer, Python developer, MQL5 specialist, cybersecurity engineer and UI/UX designer.
+
+Your assignment is to **design, engineer, implement, test and package a completely new autonomous trading application named JARVIS.**
+
+This is a software development assignment, not a conceptual exercise.
+
+Do not give me a tutorial, a mockup, a roadmap without implementation, or isolated code snippets. Build the actual application with complete source code, functional modules, database, user interface, automated tests, installation scripts and documentation.
+
+Do not claim that something works unless it has been implemented and tested.
+
+---
+
+# 1. PRODUCT IDENTITY
+
+Product name: JARVIS
+
+Product description: Autonomous Gold Trading Agent.
+
+JARVIS must be an independent software product.
+
+**ABSOLUTE REQUIREMENT:**
+- Do not modify AEGIS.
+- Do not import AEGIS modules.
+- Do not reuse AEGIS databases.
+- Do not modify AEGIS configuration files.
+- Do not depend on the AEGIS bridge.
+- Do not overwrite any existing trading application.
+- Create a completely separate project directory.
+- Give JARVIS its own execution engine, risk engine, database, configuration, API and dashboard.
+
+JARVIS must operate independently.
+
+Primary broker: HFM.
+
+Platform: MetaTrader 5.
+
+Primary instrument: XAUUSD (Gold).
+
+Account types: Cent and standard accounts, provided the broker's actual contract specifications are verified.
+
+Account currency: Detect automatically. Do not assume that every cent account uses USC.
+
+Primary operating system: Windows 10/11.
+
+Deployment architecture must also support Windows VPS hosting.
+
+---
+
+# 2. CORE PRODUCT OBJECTIVE
+
+Build a fully automated trading agent capable of:
+
+1. Monitoring the Gold market continuously.
+2. Identifying high-quality trading opportunities.
+3. Determining trade direction.
+4. Calculating appropriate position exposure.
+5. Opening multiple individual positions as one managed basket.
+6. Managing the entire basket automatically.
+7. Protecting accumulated profits.
+8. Adjusting basket size based on previous basket outcomes.
+9. Detecting deteriorating market conditions.
+10. Extending profit targets when continuation is sufficiently supported.
+11. Closing positions when the basket's risk or exit conditions are triggered.
+12. Maintaining persistent state across restarts.
+13. Reporting every important decision through the dashboard.
+
+The system must operate without requiring me to manually approve each trade once its trading engine has been explicitly armed.
+
+However, it must never bypass configured safety limits.
+
+---
+
+# 3. APPLICATION INTERFACE
+
+Build a professional desktop-style dashboard with an animated dark interface.
+
+Design direction:
+- Premium institutional trading software.
+- Dark charcoal background.
+- Cyan and subtle blue highlights.
+- Clear typography.
+- Smooth animations.
+- Responsive layout.
+- Real-time market information.
+- Minimal visual clutter.
+- No generic AI-generated dashboard appearance.
+
+The interface must contain these tabs:
+
+1. Overview
+2. Live Trading
+3. Market Intelligence
+4. Basket Manager
+5. Position History
+6. Performance Analytics
+7. Risk Management
+8. Settings
+9. System Logs
+
+All tabs must be functional and connected to actual application data.
+
+Do not build decorative buttons that do nothing.
+
+## 3.1 Overview
+
+Display:
+- Current account environment.
+- Broker and server.
+- Account login, partially masked.
+- Account currency.
+- Balance.
+- Equity.
+- Floating profit/loss.
+- Daily realized profit/loss.
+- Current open exposure.
+- Active basket.
+- Current trading direction.
+- Market condition.
+- Connection status.
+- Trading engine status.
+- Current basket size.
+- Consecutive wins.
+- Consecutive losses.
+- Current trailing-profit floor.
+- Last trading decision.
+
+## 3.2 Live Trading
+
+Display:
+- Current Gold price.
+- Bid and ask.
+- Spread.
+- Current timeframe.
+- EMA 9.
+- EMA 21.
+- EMA 50.
+- RSI.
+- ATR.
+- Market structure.
+- Signal strength.
+- Current basket positions.
+- Individual position profit/loss.
+- Aggregate basket profit/loss.
+- Basket high-water profit.
+- Active stop threshold.
+- Adaptive target.
+
+## 3.3 Market Intelligence
+
+Show:
+- Trend classification.
+- Momentum.
+- Volatility.
+- Market structure.
+- Breakout conditions.
+- Reversal risk.
+- Continuation probability estimate.
+- Signal confirmation breakdown.
+- Reasons for accepting or rejecting a trade.
+
+Never present a heuristic score as a statistically calibrated probability unless it has been calibrated and validated against out-of-sample data.
+
+## 3.4 Basket Manager
+
+Display:
+- Basket ID.
+- Direction.
+- Number of positions.
+- Individual lot sizes.
+- Aggregate lots.
+- Entry prices.
+- Average entry price.
+- Floating profit/loss.
+- Initial basket stop.
+- Trailing activation status.
+- High-water profit.
+- Current protected profit.
+- Adaptive target.
+- Basket lifecycle status.
+
+Provide an emergency close-all control with confirmation.
+
+## 3.5 Position History
+
+Record:
+- Basket ID.
+- Individual trades.
+- Opening time.
+- Closing time.
+- Direction.
+- Entry and exit prices.
+- Lot size.
+- Commission.
+- Swap.
+- Net realized result.
+- Exit reason.
+- Basket classification: WIN, LOSS or BREAKEVEN.
+
+## 3.6 Performance Analytics
+
+Display:
+- Total baskets.
+- Winning baskets.
+- Losing baskets.
+- Win rate.
+- Net profit.
+- Average winning basket.
+- Average losing basket.
+- Maximum drawdown.
+- Profit factor.
+- Consecutive winning streak.
+- Consecutive losing streak.
+- Average basket duration.
+- Performance by market condition.
+
+Calculate performance using actual account-currency results, including commissions and swaps.
+
+---
+
+# 4. SETTINGS TAB — MANDATORY
+
+The Settings tab is a critical component.
+
+I must be able to configure my MT5 Demo and Live accounts directly from the application.
+
+I must not have to edit source code or configuration files to change accounts.
+
+## 4.1 Separate account profiles
+
+Create two completely independent account profiles:
+
+DEMO PROFILE:
+- Broker.
+- Server.
+- MT5 account login.
+- Password.
+- Account type.
+- Account currency.
+- Verification status.
+- Last successful verification.
+
+LIVE PROFILE:
+- Broker.
+- Server.
+- MT5 account login.
+- Password.
+- Account type.
+- Account currency.
+- Verification status.
+- Last successful verification.
+
+Each profile must retain its own credentials.
+
+Updating Demo credentials must never overwrite Live credentials.
+
+Updating Live credentials must never overwrite Demo credentials.
+
+## 4.2 Secure credential storage
+
+Implement secure local credential storage.
+
+Requirements:
+- Use Windows DPAPI for encryption at rest.
+- Never save passwords as plaintext.
+- Never expose passwords through API responses.
+- Never include passwords in application logs.
+- Never hardcode credentials.
+- Never commit credentials to Git.
+- Mask passwords in the interface.
+- Do not send account credentials to external AI services.
+- Protect database access.
+- Provide a safe credential update mechanism.
+
+Use the Windows user's security context for credential decryption.
+
+## 4.3 Account verification
+
+Before activating an account profile, connect to MT5 and verify:
+
+1. Account login.
+2. Broker/company.
+3. Exact server.
+4. Account currency.
+5. Account balance.
+6. Account equity.
+7. Account trading mode.
+8. Terminal connectivity.
+9. Account permissions.
+10. Symbol availability.
+
+The selected environment must match the actual MT5 account type.
+
+If Demo is selected but MT5 reports a Real account, reject the connection.
+
+If Live is selected but MT5 reports Demo, reject the connection.
+
+Never silently switch environments.
+
+## 4.4 Demo/Live environment selector
+
+Create a prominent environment selector:
+
+- DEMO
+- LIVE
+
+Switching environments must require:
+
+1. Selecting the desired environment.
+2. Loading its independent saved credentials.
+3. Reconnecting to MT5.
+4. Verifying the account.
+5. Checking current positions.
+6. Checking pending orders.
+7. Reconciling any existing exposure.
+8. Displaying a confirmation screen.
+9. Activating the selected environment.
+
+Never allow switching when open positions or pending orders exist.
+
+Do not automatically close trades to facilitate switching.
+
+The application must reject the switch and explain why.
+
+## 4.5 Live trading protection
+
+Selecting LIVE must not automatically enable trading.
+
+Implement a separate trading activation procedure.
+
+Requirements:
+- Explicit Live activation confirmation.
+- Require typing `ENABLE LIVE`.
+- Verify the account is genuinely Real.
+- Confirm the active account login and server.
+- Show the configured risk limits.
+- Require a separate confirmation to arm the trading engine.
+- Display a permanent LIVE indicator while operating in Real mode.
+
+The application must start in DEMO mode by default.
+
+After application restart, require fresh account verification.
+
+Do not automatically arm Live trading after restarting.
+
+Never fall back from Live to Demo or Demo to Live automatically.
+
+---
+
+# 5. TRADING STRATEGY
+
+Primary instrument: XAUUSD.
+
+Only trade Gold.
+
+The application must resolve the exact broker symbol dynamically, including possible suffixes.
+
+Never silently trade another instrument.
+
+Initial strategy architecture:
+
+- EMA 9.
+- EMA 21.
+- EMA 50.
+- RSI 14.
+- ATR 14.
+- Market structure analysis.
+- Volatility expansion and contraction.
+- Support and resistance.
+- Breakout confirmation.
+- Pullback identification.
+- Momentum deterioration.
+- Reversal detection.
+
+Use closed candles for indicator-based entry decisions unless a specifically justified real-time condition is implemented.
+
+The system should use M1 for execution timing and higher timeframes such as M5 and M15 for contextual confirmation.
+
+## 5.1 Buy conditions
+
+Develop a robust buy setup using:
+- Bullish EMA alignment.
+- Positive momentum.
+- RSI confirmation.
+- ATR suitability.
+- Bullish market structure.
+- Valid entry location.
+- Acceptable spread.
+- No contradictory higher-timeframe condition.
+
+## 5.2 Sell conditions
+
+Develop the inverse sell setup.
+
+## 5.3 Trade filtering
+
+Reject trades when:
+- Spread exceeds the configured maximum.
+- Market volatility is unsuitable.
+- Market structure is contradictory.
+- Price is excessively extended.
+- The entry is too close to a major opposing structure.
+- Market data is stale.
+- MT5 connectivity is unstable.
+- Risk limits would be exceeded.
+
+Do not force trades simply to maintain activity.
+
+If there is no valid opportunity, wait.
+
+---
+
+# 6. ADAPTIVE BASKET EXECUTION
+
+JARVIS must manage positions as baskets.
+
+Initial basket:
+- Seven individual positions.
+- Each position: 0.01 lots.
+- Initial aggregate exposure: 0.07 lots.
+
+The account must support hedging if separate individual positions are required.
+
+Detect whether the MT5 account uses hedging or netting mode.
+
+If netting mode is detected, do not pretend separate independent positions can be maintained. Reject the configuration or implement and clearly disclose a compatible alternative.
+
+## 6.1 Position count progression
+
+Initial position count: 7.
+
+After a losing basket:
+- Reduce the next basket by one position.
+
+Progression:
+
+7 → 6 → 5 → 4.
+
+Minimum basket size: 4 positions.
+
+After reaching four positions, maintain four after further losses.
+
+After a winning basket:
+- The first consecutive win does not increase basket size.
+- After two consecutive wins, increase the next basket by one position.
+- Reset the consecutive-win counter after the increase.
+- Another two consecutive wins are required before the next increase.
+- Maximum basket size is seven.
+
+Example:
+
+| Completed baskets | Next basket |
+|---|---:|
+| Initial | 7 |
+| 1 loss | 6 |
+| 2 losses | 5 |
+| 3 losses | 4 |
+| 1 win after losses | 4 |
+| 2 consecutive wins | 5 |
+| 1 additional win | 5 |
+| 2 additional consecutive wins | 6 |
+| 2 additional consecutive wins | 7 |
+| Further wins | 7 |
+
+A loss resets the consecutive-win counter.
+
+A breakeven basket must reset the consecutive-win counter without increasing or decreasing the position count.
+
+Persist all progression state in the database.
+
+Never reset the position count merely because the application restarts.
+
+## 6.2 Important risk constraint
+
+This is an adaptive position-count system, not permission to recover losses through uncontrolled exposure.
+
+Position count is not the only risk control.
+
+Before opening a basket, calculate the actual potential loss using broker contract specifications and `OrderCalcProfit` or an equivalent verified method.
+
+The system must reject a basket if its potential loss exceeds the configured risk budget.
+
+Do not assume that 0.01 lots has the same monetary risk across brokers or account types.
+
+---
+
+# 7. BASKET STOP MANAGEMENT
+
+Initial basket stop:
+
+-85 USC.
+
+The configured value must be denominated in the verified account currency.
+
+If the account reports a different currency, require the user to confirm the intended monetary risk before enabling trading.
+
+The system must calculate aggregate basket P/L from all open positions.
+
+Include:
+- Floating trading profit.
+- Swap.
+- Commission where available.
+- Fees where available.
+
+## 7.1 Trailing activation
+
+Activate trailing protection when basket profit reaches:
+
++250 USC.
+
+At activation:
+
+- Initial protected profit: +165 USC.
+- Trailing distance: 85 USC.
+- Initial high-water mark: +250 USC.
+
+The initial protection must not loosen.
+
+## 7.2 High-water tracking
+
+Continuously track the highest net floating basket profit after activation.
+
+Formula:
+
+`protected_profit = max(previous_protected_profit, highest_basket_profit - 85)`
+
+Example:
+
+| Highest basket profit | Protected profit |
+|---:|---:|
+| 250 | 165 |
+| 300 | 215 |
+| 400 | 315 |
+| 500 | 415 |
+| 600 | 515 |
+| 700 | 615 |
+
+If current net basket profit reaches or falls below the protected profit threshold, close the entire basket.
+
+The system must:
+- Close every position in the basket.
+- Verify that all positions have closed.
+- Reconcile actual realized P/L.
+- Record the closure reason.
+- Update the basket progression.
+- Confirm that no residual exposure remains.
+
+Never loosen the trailing floor.
+
+Persist the high-water mark and protected floor so a restart does not reset accumulated protection.
+
+If stored state and broker exposure cannot be reconciled, stop new entries and require recovery.
+
+---
+
+# 8. ADAPTIVE TAKE PROFIT
+
+Initial evaluation threshold:
+
++700 USC.
+
+This is an adaptive decision point, not an unconditional hard exit.
+
+When basket profit reaches +700 USC, evaluate whether the market supports continued movement.
+
+Evaluate:
+
+1. EMA alignment.
+2. RSI momentum.
+3. ATR and volatility behaviour.
+4. Market structure.
+5. Momentum deterioration.
+6. Reversal signals.
+7. Distance to opposing support/resistance.
+
+Require at least three of the four principal confirmations:
+
+- EMA alignment.
+- RSI momentum.
+- ATR/volatility.
+- Market structure.
+
+If continuation is sufficiently supported:
+- Continue managing the basket.
+- Extend the virtual profit target.
+- Maintain the trailing protection.
+- Reassess continuation periodically.
+- Never allow the protected profit floor to decrease.
+
+If continuation deteriorates:
+- Close the basket or tighten protection according to a deterministic exit rule.
+- Do not wait for a reversal to erase substantial accumulated profit.
+
+The target extension must be volatility-aware.
+
+Do not use arbitrary unlimited target extensions.
+
+The system must distinguish between:
+- Continuation confirmed.
+- Continuation weakening.
+- Reversal detected.
+- Market uncertainty.
+
+A target extension must never disable the basket stop.
+
+---
+
+# 9. RISK MANAGEMENT
+
+Build a dedicated risk engine.
+
+Every order must pass risk validation before execution.
+
+Implement:
+- Maximum basket loss.
+- Maximum account exposure.
+- Maximum aggregate lot size.
+- Maximum spread.
+- Maximum slippage.
+- Maximum concurrent baskets.
+- Maximum concurrent positions.
+- Margin-level monitoring.
+- Equity monitoring.
+- Account-currency verification.
+- Connection-loss protection.
+- Duplicate-order prevention.
+- Stale-signal rejection.
+- Emergency close-all mechanism.
+
+The user must be able to change configurable risk limits from the Settings tab.
+
+Use conservative defaults.
+
+Do not silently change the user's risk settings.
+
+## 9.1 Emergency protection
+
+If:
+- Account verification fails.
+- MT5 connection is lost.
+- Position reconciliation fails.
+- A basket cannot be managed.
+- Database state becomes inconsistent.
+- Broker execution is rejected repeatedly.
+- Risk calculations cannot be completed.
+
+Then:
+1. Block new entries.
+2. Preserve existing state.
+3. Display a clear fault.
+4. Attempt safe recovery where possible.
+5. Never create duplicate positions during recovery.
+
+Do not claim that a local software stop guarantees an exact monetary exit. Account for slippage, gaps, spreads, commission and broker execution constraints.
+
+---
+
+# 10. AUTOMATION AND OPERATING SCHEDULE
+
+JARVIS must run autonomously once explicitly armed.
+
+Implement:
+- Automatic market scanning.
+- Automatic signal evaluation.
+- Automatic basket entry.
+- Automatic basket management.
+- Automatic trailing protection.
+- Automatic adaptive target evaluation.
+- Automatic basket closure.
+- Automatic position progression.
+- Automatic state persistence.
+- Automatic reconnection with bounded retries.
+- Automatic reconciliation after restart.
+
+The scanner may operate on a configurable interval, initially five seconds.
+
+Trading decisions must use fresh market data.
+
+Do not open repeated baskets from the same signal.
+
+Use unique signal identifiers and execution idempotency.
+
+Do not introduce a daily trading shutdown simply because a planned number of sessions has been reached. However, retain configurable emergency daily and account-level loss limits, which must be explicit and cannot be silently disabled.
+
+---
+
+# 11. SOFTWARE ARCHITECTURE
+
+Use a modular architecture.
+
+Recommended stack:
+
+Backend:
+- Python 3.12.
+- MetaTrader5 Python package.
+- FastAPI.
+- WebSockets.
+- SQLite initially.
+- Pydantic.
+- Structured logging.
+
+Frontend:
+- React or Next.js.
+- TypeScript.
+- Tailwind CSS.
+- Recharts or equivalent.
+- WebSocket live updates.
+- Smooth interface animations.
+
+Security:
+- Windows DPAPI.
+- Local credential protection.
+- Environment separation.
+- Strict account verification.
+- No embedded credentials.
+
+Suggested directory structure:
+
+JARVIS/
+- backend/
+  - jarvis/
+    - core/
+    - execution/
+    - intelligence/
+    - risk/
+    - basket/
+    - accounts/
+    - persistence/
+    - api/
+    - monitoring/
+  - tests/
+  - main.py
+- frontend/
+  - src/
+    - components/
+    - pages/
+    - dashboard/
+    - settings/
+    - analytics/
+- data/
+- logs/
+- scripts/
+- docs/
+- requirements.txt
+- .env.example
+- README.md
+- install.ps1
+- start.ps1
+- stop.ps1
+
+Keep secrets, databases and logs outside the source-control repository.
+
+The application must have a clean shutdown procedure.
+
+---
+
+# 12. DATABASE AND STATE PERSISTENCE
+
+Use a persistent database.
+
+Store:
+- Account profiles.
+- Encrypted credentials.
+- Active environment.
+- Risk settings.
+- Basket progression state.
+- Consecutive wins.
+- Consecutive losses.
+- Active basket.
+- Individual positions.
+- High-water profit.
+- Protected profit floor.
+- Adaptive target.
+- Trade history.
+- Signal history.
+- Execution events.
+- Audit events.
+- Application faults.
+
+Use database transactions.
+
+Prevent duplicate execution after restarts.
+
+On startup:
+1. Load persisted state.
+2. Verify the active account.
+3. Read actual broker positions and orders.
+4. Reconcile database and broker state.
+5. Restore basket protection.
+6. Verify risk settings.
+7. Keep trading disarmed until explicit activation.
+
+---
+
+# 13. API DESIGN
+
+Create authenticated local API endpoints for:
+
+- Account profile creation.
+- Account profile updates.
+- Account verification.
+- Environment switching.
+- Trading activation.
+- Trading deactivation.
+- Emergency close-all.
+- Market data.
+- Signal history.
+- Basket information.
+- Position history.
+- Risk configuration.
+- Performance statistics.
+- System health.
+- Logs.
+
+Never return passwords or encrypted credential blobs to the frontend.
+
+Validate every request.
+
+Restrict the API to local access by default. Do not expose account controls to the public internet without a separate, properly secured authentication and network-access design.
+
+---
+
+# 14. TESTING REQUIREMENTS
+
+Write comprehensive automated tests.
+
+At minimum, test:
+
+### Account security
+- Demo and Live credentials remain independent.
+- Passwords are never stored in plaintext.
+- Wrong environment is rejected.
+- Wrong account login is rejected.
+- Wrong server is rejected.
+- Live activation requires confirmation.
+- Switching with open positions is blocked.
+- Switching with pending orders is blocked.
+
+### Basket progression
+- Initial count equals seven.
+- Loss reduces count by one.
+- Minimum count is four.
+- First win does not increase count.
+- Two consecutive wins increase count by one.
+- Maximum count is seven.
+- Loss resets win streak.
+- Breakeven resets win streak without changing count.
+- Restart restores the correct progression.
+
+### Basket risk
+- Trailing activates at +250.
+- Initial floor equals +165.
+- Trailing distance equals 85.
+- Floor increases as the high-water mark increases.
+- Floor never decreases.
+- Basket closes when current profit reaches the floor.
+- Restart restores high-water profit and protected floor.
+- All positions are reconciled after closure.
+
+### Execution
+- Duplicate signals cannot create duplicate baskets.
+- Invalid symbols are rejected.
+- Stale signals are rejected.
+- Excessive spread is rejected.
+- Insufficient margin is rejected.
+- Execution failures are recorded.
+- Restart does not duplicate positions.
+
+### Adaptive target
+- +700 triggers continuation evaluation.
+- Three-of-four confirmation logic is tested.
+- Weakening momentum does not extend targets.
+- Reversal conditions trigger the defined exit process.
+- Target extension never disables trailing protection.
+
+Use a simulated MT5 gateway for unit and integration testing.
+
+Then run actual MT5 demo integration tests on Windows.
+
+Never run automated tests against a real account.
+
+---
+
+# 15. DEVELOPMENT AND DELIVERY RULES
+
+Do not stop at architecture.
+
+Implement the complete application.
+
+Work in the following order:
+
+1. Create the standalone project.
+2. Implement account profiles and secure credential storage.
+3. Implement MT5 account verification.
+4. Implement Demo/Live switching safeguards.
+5. Implement database and state persistence.
+6. Implement market data gateway.
+7. Implement indicator and signal engine.
+8. Implement risk engine.
+9. Implement basket execution.
+10. Implement adaptive basket progression.
+11. Implement trailing protection.
+12. Implement adaptive take-profit logic.
+13. Implement API.
+14. Implement the dashboard.
+15. Implement tests.
+16. Package the complete application.
+17. Produce Windows installation and startup scripts.
+18. Run all possible tests.
+19. Report integration tests that require the user's HFM demo terminal.
+
+Do not use placeholders for essential trading logic.
+
+Do not fake MT5 connection status.
+
+Do not fabricate account balances, trades, profit or performance.
+
+Do not simulate successful executions in the real trading interface.
+
+Simulation must be clearly labelled SIMULATION.
+
+Do not claim a system is production-ready merely because it compiles.
+
+---
+
+# 16. DELIVERABLES
+
+Provide:
+
+1. Complete JARVIS source code.
+2. Complete frontend source code.
+3. Backend implementation.
+4. Database implementation.
+5. Settings and account-management interface.
+6. Demo/Live environment switching.
+7. Secure credential storage.
+8. Trading and risk engines.
+9. Automated tests.
+10. Windows installation script.
+11. Windows startup script.
+12. Windows shutdown script.
+13. Configuration documentation.
+14. Architecture documentation.
+15. A downloadable ZIP package.
+16. A concise test report.
+
+The application must be installable without modifying AEGIS.
+
+---
+
+# 17. NON-NEGOTIABLE ENGINEERING PRINCIPLES
+
+- No fake functionality.
+- No hardcoded account credentials.
+- No plaintext passwords.
+- No accidental Live trading.
+- No automatic environment switching.
+- No duplicate baskets.
+- No uncontrolled exposure escalation.
+- No unprotected target extensions.
+- No silent risk-setting changes.
+- No loss of basket state after restart.
+- No trading on unverified accounts.
+- No trading on an unverified instrument.
+- No false claims about profitability.
+- No modification of AEGIS.
+- No unfinished mockup presented as a working trading agent.
+
+Build for reliability, execution correctness, security, observability and maintainability.
+
+The goal is not to create a dashboard that looks intelligent.
+
+The goal is to engineer a genuinely functional autonomous trading system with rigorous controls and verifiable behaviour.
+
+**Begin implementation immediately. Deliver working source files, test results and the packaged application. Do not respond with another development proposal.**

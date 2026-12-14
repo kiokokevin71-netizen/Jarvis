@@ -1,0 +1,1408 @@
+# JARVIS — MASTER ENGINEERING PROMPT
+## Autonomous Gold Trading Agent | Fully Automated | Audited | Real-Time | Voice Enabled
+
+### 1. YOUR ROLE
+
+Act as a senior quantitative trading systems architect, algorithmic trading engineer, Python backend engineer, MT5 integration specialist, cybersecurity engineer, AI application developer and professional UI/UX designer.
+
+Your assignment is to DESIGN, BUILD, TEST AND DELIVER a complete, independent autonomous trading application named:
+
+# JARVIS
+**Autonomous Gold Trading Intelligence**
+
+This is a real software engineering project, not a dashboard mockup, trading simulator, demonstration interface or conceptual prototype.
+
+Build an operational system with real MT5 connectivity, automated market scanning, autonomous trade execution, basket management, persistent memory, performance analytics, a natural voice assistant and complete operational auditing.
+
+Do not modify or reuse the source code, database, configuration, environment, credentials or execution infrastructure of any existing trading system.
+
+JARVIS must have its own:
+- Source code.
+- Execution engine.
+- Trading strategy.
+- Account management.
+- Database.
+- Risk engine.
+- API.
+- Dashboard.
+- Voice assistant.
+- Security architecture.
+- Logs and audit records.
+- Deployment and recovery scripts.
+
+Do not claim that a feature is implemented unless its implementation exists and has been tested.
+
+---
+
+# 2. CORE PRODUCT OBJECTIVE
+
+Build a fully autonomous gold trading agent that:
+
+1. Connects to a manually configured MT5 trading account.
+2. Verifies the connection and account identity.
+3. Continuously receives real-time market data.
+4. Automatically scans for qualifying opportunities.
+5. Independently evaluates market conditions.
+6. Opens trading baskets when all entry and risk conditions pass.
+7. Automatically manages every open position.
+8. Applies basket-level protection and adaptive profit management.
+9. Closes baskets when their exit conditions are met.
+10. Records every action and execution.
+11. Maintains its own trading history.
+12. Analyses its performance.
+13. Produces daily performance reports.
+14. Speaks to Kevin through a natural, intelligent voice assistant.
+15. Operates continuously without requiring manual approval for individual trades after explicit authorization.
+
+The system must be autonomous, but never reckless.
+
+It must prioritize capital protection, reliable execution, correct position reconciliation and verified data over trading frequency.
+
+---
+
+# 3. PLATFORM AND TECHNOLOGY
+
+Target environment:
+
+- Windows 10/11.
+- Windows VPS compatibility.
+- Python 3.12.
+- MetaTrader 5.
+- MetaTrader5 Python integration.
+- FastAPI backend.
+- WebSocket real-time communication.
+- SQLite initially, with a migration path to PostgreSQL.
+- React/Next.js and TypeScript frontend.
+- Tailwind CSS.
+- Professional interactive financial charts.
+- Secure text-to-speech integration.
+- Persistent event and execution logs.
+
+Google AI Studio may be used to develop the application and its AI-assisted interface.
+
+However, MT5 execution must run through a dedicated Windows-side service connected to an installed and authenticated MetaTrader 5 terminal.
+
+The browser must never be treated as the trading execution engine.
+
+The Windows service must continue operating if:
+- The browser is closed.
+- The dashboard is refreshed.
+- The user changes application tabs.
+- The frontend temporarily disconnects.
+- The voice service becomes unavailable.
+
+The execution engine must have its own lifecycle, health monitoring and recovery process.
+
+---
+
+# 4. BROKER-INDEPENDENT ACCOUNT CONFIGURATION
+
+Do not hardcode HFM, Deriv, a particular broker, Cent accounts, USC, USD or any specific account type.
+
+Kevin must be able to configure the account manually.
+
+### Account settings
+
+Provide independent Demo and Live profiles containing:
+
+- Broker/company.
+- Exact MT5 server.
+- Account login.
+- Password.
+- Account environment.
+- Account currency.
+- Account type.
+- Display currency preference.
+- Verification status.
+- Last successful verification.
+- Connection status.
+
+Never assume that an account is a Cent account or that its currency is USC.
+
+Detect the actual account properties from MT5.
+
+### Account verification
+
+Before activating an account, verify:
+
+1. MT5 terminal is running and accessible.
+2. Terminal connection is established.
+3. Account login matches the configured login.
+4. Broker/company matches the expected broker.
+5. Server matches the configured server.
+6. Account currency matches broker-reported information.
+7. Account trade permissions are valid.
+8. Account environment is correctly identified.
+9. Balance and equity are readable.
+10. Margin and leverage are available.
+11. The account mode is detected.
+12. The requested instrument is available.
+13. Trading operations are permitted.
+14. The market data feed is current.
+
+Display each verification result.
+
+Do not display a green connection indicator simply because the terminal process is running.
+
+Distinguish:
+- Terminal process available.
+- Terminal connected.
+- Account authenticated.
+- Account identity verified.
+- Broker identity verified.
+- Market data current.
+- Trading permissions verified.
+- Execution service healthy.
+- Trading engine authorized.
+
+### Demo and Live separation
+
+Demo and Live profiles must be independent.
+
+Never overwrite one profile's credentials when editing another.
+
+Switching must require fresh verification.
+
+Block switching while positions or pending orders exist. Do not automatically close positions to facilitate an environment switch.
+
+Selecting Live must never automatically arm trading.
+
+Live activation requires:
+- Successful account verification.
+- Explicit confirmation by Kevin.
+- Typing ENABLE LIVE.
+- A visible summary of configured risk limits.
+- A separate explicit trading authorization.
+
+After every restart, Live trading must remain disarmed until reverified and explicitly authorized again.
+
+Default startup environment: Demo.
+
+### Security
+
+- Encrypt stored credentials using Windows DPAPI or an equivalent secure OS-backed credential store.
+- Never store plaintext passwords.
+- Never expose credentials or encrypted credential blobs to the frontend.
+- Never include passwords in logs.
+- Do not send broker credentials to an external AI provider.
+- Use local-only API binding by default.
+- Authenticate sensitive application actions.
+- Protect against unauthorized account switching and execution commands.
+- Record account changes and authorization events in the audit trail.
+
+---
+
+# 5. INSTRUMENT AND ACCOUNT CURRENCY
+
+Primary instrument: GOLD / XAUUSD.
+
+JARVIS must dynamically resolve broker-specific symbol names, including suffixes and prefixes.
+
+Examples of possible broker naming differences must not be treated as fixed assumptions.
+
+Only trade the verified gold instrument.
+
+Do not silently switch to another symbol.
+
+Detect:
+- Contract size.
+- Minimum volume.
+- Maximum volume.
+- Volume step.
+- Tick size.
+- Tick value.
+- Digits.
+- Stop-level requirements.
+- Freeze-level requirements.
+- Trading sessions.
+- Execution mode.
+- Margin requirements.
+
+### Currency handling
+
+All risk calculations and order validation must use the actual broker account currency and verified contract specifications.
+
+Provide a configurable display currency.
+
+The dashboard must distinguish:
+
+1. Original broker-reported values.
+2. JARVIS-calculated account values.
+3. Converted display-currency values.
+
+When conversion is requested, use a timestamped exchange rate and show the conversion source and freshness.
+
+Never silently treat USC as USD or assume that one unit of displayed currency equals one unit of account currency.
+
+Do not change actual broker balances or order calculations merely because the user changes the dashboard display currency.
+
+---
+
+# 6. AUTONOMOUS MARKET SCANNING
+
+JARVIS must scan continuously while authorized and connected.
+
+It must not wait for Kevin to press a scan button.
+
+Use a configurable scanning interval, initially five seconds, with appropriate rate limiting and efficient data retrieval.
+
+### Technical indicators
+
+Primary indicators:
+
+- EMA 9.
+- EMA 21.
+- EMA 50.
+- RSI 14.
+- ATR 14.
+
+### Timeframes
+
+- M1: execution timing.
+- M5: short-term confirmation.
+- M15: broader market context.
+
+Use closed candles for indicator-based confirmation unless a clearly justified real-time condition is implemented.
+
+### Market intelligence
+
+Evaluate:
+
+- EMA alignment.
+- Momentum.
+- RSI conditions.
+- ATR and volatility.
+- Volatility expansion and contraction.
+- Market structure.
+- Swing highs and lows.
+- Support and resistance.
+- Breakouts.
+- Pullbacks.
+- Rejections.
+- Trend continuation.
+- Reversal conditions.
+- Spread.
+- Execution conditions.
+- Higher-timeframe conflicts.
+
+### Buy conditions
+
+A buy opportunity must have sufficient bullish confirmation from:
+- EMA alignment.
+- Positive momentum.
+- Suitable RSI conditions.
+- Acceptable volatility.
+- Bullish market structure.
+- Valid entry location.
+- Acceptable spread.
+- No unacceptable opposing market condition.
+
+### Sell conditions
+
+Apply the inverse logic.
+
+### Rejection conditions
+
+Reject opportunities when:
+- Market data is stale.
+- Spread is excessive.
+- Volatility is unsuitable.
+- Market structure is contradictory.
+- Price is excessively extended.
+- Entry is too close to opposing support or resistance.
+- Risk limits would be breached.
+- Margin is insufficient.
+- Connection quality is inadequate.
+- Existing exposure makes another basket unsafe.
+
+JARVIS must not manufacture opportunities.
+
+No-trade is a valid and often preferable decision.
+
+---
+
+# 7. AUTONOMOUS EXECUTION ENGINE
+
+Once explicitly armed, JARVIS must autonomously:
+
+1. Detect opportunities.
+2. Evaluate signals.
+3. Validate market conditions.
+4. Calculate exposure.
+5. Validate account margin.
+6. Validate basket risk.
+7. Submit orders.
+8. Confirm broker acceptance.
+9. Verify actual executed volume and prices.
+10. Record execution details.
+11. Begin automatic basket management.
+
+No manual approval is required for each individual trade after authorization.
+
+### Execution reliability
+
+Implement:
+- Unique signal identifiers.
+- Idempotency keys.
+- Duplicate-order prevention.
+- Broker-side position reconciliation.
+- Retry limits.
+- Execution timeouts.
+- Partial-fill handling.
+- Rejection handling.
+- Slippage monitoring.
+- Spread validation.
+- Order-state tracking.
+- Safe recovery after interruptions.
+
+Never assume that a submitted order was executed.
+
+Confirm actual broker execution before announcing an entry.
+
+If an order is partially filled, rejected or uncertain, reconcile the actual broker state before deciding what to do next.
+
+### Account mode
+
+The system must detect hedging versus netting.
+
+The basket design requires independent positions, so hedging mode is preferred.
+
+If netting mode is detected, either reject the configuration or implement a separately tested and clearly disclosed netting-compatible basket model.
+
+Never pretend separate independent positions exist in a netting account.
+
+---
+
+# 8. BASKET POSITION PROGRESSION
+
+Implement the following progression exactly.
+
+### Initial basket
+
+Seven separate positions of 0.01 lots each.
+
+Total initial volume: 0.07 lots.
+
+The actual order volume must still pass broker contract, margin and risk validation.
+
+### After a losing basket
+
+Reduce the number of positions by one:
+
+7 → 6 → 5 → 4.
+
+Minimum basket size: four positions.
+
+### After winning baskets
+
+A single consecutive winning basket does not increase the position count.
+
+After two consecutive winning baskets, increase the next basket size by one.
+
+Reset the win streak after the increase.
+
+Maximum basket size: seven positions.
+
+### Example
+
+| Basket outcome | Next basket size |
+|---|---:|
+| Initial | 7 |
+| Loss | 6 |
+| Loss | 5 |
+| Loss | 4 |
+| First win | 4 |
+| Second consecutive win | 5 |
+| First win at 5 | 5 |
+| Second consecutive win | 6 |
+| Second consecutive win again | 7 |
+| Further wins | 7 |
+
+A loss resets the consecutive-win counter.
+
+A breakeven outcome resets the consecutive-win counter but does not change basket size.
+
+Persist all progression state across restarts.
+
+Do not reset progression merely because the application is restarted.
+
+### Important risk condition
+
+Progression must never override risk controls.
+
+Every proposed basket must be independently validated using actual account currency, margin, symbol specifications, stop distance and projected loss.
+
+If a seven-position basket exceeds the allowed risk budget, reject it.
+
+Never increase volume simply to recover a previous loss.
+
+---
+
+# 9. BASKET STOP AND PROFIT PROTECTION
+
+Initial basket stop: -85 USC equivalent.
+
+This is a configurable starting preference, not a hardcoded account-currency assumption.
+
+JARVIS must convert the configured risk threshold into the account currency correctly and show both the original configured amount and its effective account-currency equivalent.
+
+### Trailing activation
+
+Activate basket trailing when net floating basket profit reaches +250 USC equivalent.
+
+At activation, lock +165 USC equivalent.
+
+Trailing distance: 85 USC equivalent.
+
+### High-water formula
+
+Maintain the highest recorded net basket floating profit.
+
+Calculate:
+
+Protected floor = maximum of:
+
+- Previously protected floor.
+- Highest basket profit minus trailing distance.
+
+Examples:
+
+| Highest basket profit | Protected floor |
+|---:|---:|
+| +250 | +165 |
+| +300 | +215 |
+| +400 | +315 |
+| +500 | +415 |
+| +600 | +515 |
+| +700 | +615 |
+
+Close the entire basket when its current net floating profit reaches or falls below the protected floor.
+
+### Protection requirements
+
+- Track basket-level net P/L.
+- Include commissions and swaps where available.
+- Persist the high-water mark.
+- Persist the protected floor.
+- Restore protection after restart.
+- Reconcile all positions before restoring trading.
+- Confirm all positions are closed after an exit.
+- Detect residual positions.
+- Never loosen an already established protected floor.
+
+Execution slippage, gaps, spread and fees mean the actual realized result may differ from the protected threshold. Report the actual result, never promise an exact guaranteed exit amount.
+
+If the system cannot determine the true exposure or protection state, stop new entries and initiate safe recovery.
+
+---
+
+# 10. ADAPTIVE TAKE-PROFIT ENGINE
+
+Initial decision point: +700 USC equivalent.
+
+This is an evaluation point, not an unconditional take-profit cap.
+
+At this point, assess whether the market supports continuation.
+
+Evaluate:
+1. EMA alignment.
+2. RSI momentum.
+3. ATR and volatility behaviour.
+4. Market structure.
+
+Require at least three of the four principal confirmations before extending the target.
+
+### If continuation is confirmed
+
+- Continue managing the basket.
+- Maintain trailing protection.
+- Extend the virtual target using a volatility-aware method.
+- Reassess market conditions periodically.
+- Avoid arbitrary unlimited target extensions.
+
+### If momentum deteriorates
+
+- Detect weakening momentum.
+- Detect structure deterioration.
+- Detect opposing reversal conditions.
+- Close or tighten protection according to deterministic rules.
+
+Never disable or loosen established trailing protection to pursue additional profit.
+
+Do not invent win probabilities or continuation probabilities. Statistical claims require calibrated, out-of-sample evidence.
+
+---
+
+# 11. MARKET-DEPENDENT DAILY TRADING FREQUENCY
+
+There must be no fixed five-trade daily ceiling.
+
+Five trades may be used as an initial planning reference, not a hard limit.
+
+JARVIS must continue scanning and may execute more than five baskets when independent, valid opportunities exist.
+
+It may execute fewer than five or none when conditions are unsuitable.
+
+The number of trades must depend on:
+
+- Opportunity quality.
+- Signal independence.
+- Market conditions.
+- Spread and execution quality.
+- Existing exposure.
+- Available margin.
+- Risk budget.
+- Daily loss controls.
+- Account equity.
+
+Do not force a trade to satisfy a daily quota.
+
+Do not repeatedly enter the same market move through duplicated signals.
+
+Do not allow an unlimited number of simultaneous positions or baskets.
+
+The user must be able to configure exposure and concurrency limits.
+
+Daily reporting time is not a command to close positions.
+
+Open positions continue to be managed according to their trading rules.
+
+---
+
+# 12. DEDICATED RISK MANAGEMENT ENGINE
+
+Every trade must pass independent risk validation before submission.
+
+Include:
+
+- Maximum basket loss.
+- Maximum account exposure.
+- Maximum aggregate volume.
+- Maximum open positions.
+- Maximum concurrent baskets.
+- Maximum spread.
+- Maximum slippage.
+- Minimum free margin.
+- Maximum margin utilization.
+- Maximum daily drawdown.
+- Maximum peak-to-trough drawdown.
+- Equity protection.
+- Connection-loss protection.
+- Execution-failure protection.
+- Duplicate-order prevention.
+- Stale-data protection.
+
+Initial reference values may be configurable, but must never be assumed suitable for every broker or account.
+
+Use actual account equity, contract specifications and account currency.
+
+Do not silently change user-configured risk settings.
+
+Provide emergency close-all functionality with execution verification.
+
+If connection loss occurs while positions remain open:
+- Block new entries.
+- Attempt reconnection using bounded retries.
+- Reconcile actual broker exposure.
+- Restore protection where possible.
+- Alert Kevin.
+- Never fabricate a successful close.
+
+A system that cannot verify its exposure must not continue opening new positions.
+
+---
+
+# 13. REAL-TIME DASHBOARD
+
+Create a premium institutional trading interface.
+
+Visual identity:
+- Dark charcoal and black.
+- Cyan and restrained blue highlights.
+- Clean financial typography.
+- Smooth, purposeful animations.
+- High information density without clutter.
+- Professional trading terminal appearance.
+- Low CPU and memory consumption.
+
+Avoid generic gold-themed AI interfaces.
+
+### Required tabs
+
+1. Overview.
+2. Live Trading.
+3. Market Intelligence.
+4. Basket Manager.
+5. Position History.
+6. Performance Analytics.
+7. Risk Management.
+8. Settings.
+9. System Logs.
+10. Voice Assistant.
+
+### Overview
+
+Display:
+- Account environment.
+- Masked account identity.
+- Broker and server.
+- Account currency.
+- Selected display currency.
+- Balance.
+- Equity.
+- Free margin.
+- Floating P/L.
+- Realized daily P/L.
+- Current spread.
+- XAUUSD price.
+- Active basket.
+- Current basket size.
+- Basket direction.
+- Basket high-water mark.
+- Protected floor.
+- Adaptive target status.
+- Execution engine status.
+- Connection verification status.
+
+### Market Intelligence
+
+Display:
+- Live candlestick chart.
+- EMA 9, 21 and 50.
+- RSI.
+- ATR.
+- Market structure.
+- Volatility condition.
+- Current signal evaluation.
+- Rejection reasons.
+- Market-session state.
+
+### Basket Manager
+
+Display:
+- Active positions.
+- Individual volume.
+- Entry price.
+- Current price.
+- Floating P/L.
+- Aggregate basket P/L.
+- High-water mark.
+- Protected floor.
+- Basket progression.
+- Target status.
+- Protection status.
+
+### Performance Analytics
+
+Display:
+- JARVIS-only trade history.
+- Total baskets.
+- Winning baskets.
+- Losing baskets.
+- Breakeven baskets.
+- Win rate.
+- Net realized P/L.
+- Gross profit.
+- Gross loss.
+- Trading costs.
+- Maximum drawdown.
+- Average winning basket.
+- Average losing basket.
+- Largest winner.
+- Largest loser.
+- Performance by day and week.
+- Equity curve.
+
+### System Logs
+
+Display:
+- Connection events.
+- Account verification.
+- Market data events.
+- Signals detected.
+- Signals rejected and reasons.
+- Orders submitted.
+- Orders accepted or rejected.
+- Position modifications.
+- Basket closures.
+- Risk events.
+- Recovery events.
+- Voice announcements.
+- Daily report generation.
+
+The interface must never invent live figures or pretend simulated data is real.
+
+---
+
+# 14. JARVIS VOICE ASSISTANT
+
+This is a mandatory product feature.
+
+Build a high-quality natural voice assistant with a consistent professional personality.
+
+JARVIS must speak to Kevin by name.
+
+### Voice personality
+
+- Intelligent.
+- Professional.
+- Calm.
+- Warm.
+- Confident.
+- Natural conversational English.
+- Clear pronunciation.
+- Concise during trading.
+- Detailed during performance briefings.
+
+Avoid robotic, monotonous or exaggerated speech.
+
+Use a high-quality text-to-speech engine with adjustable:
+- Voice.
+- Volume.
+- Speech speed.
+- Mute.
+- Event-specific announcements.
+
+Do not rely on fixed recordings for dynamic trading information.
+
+Generate spoken messages from verified system events and real recorded data.
+
+Voice service failure must not stop trading.
+
+### Required spoken interactions
+
+#### A. Market opening
+
+"Good morning, Kevin. The market session is underway. I've verified the trading account, checked our risk controls and started scanning the gold market. Today's agenda is to identify high-quality opportunities, protect capital and manage every basket systematically. Let's get to work."
+
+The exact greeting must reflect the actual time of day.
+
+Do not claim that trading has started if the system is only connected or scanning.
+
+#### B. Valid trading opportunity
+
+"Kevin, conditions met. A valid buying opportunity has been confirmed. I'm initiating the first basket."
+
+For a sell signal, announce selling instead.
+
+#### C. Successful execution
+
+"Kevin, the basket has been opened successfully. I've verified the broker execution and started monitoring its protection levels."
+
+Only speak this after broker-side confirmation.
+
+#### D. Winning basket
+
+"Kevin, basket closed successfully. The basket recorded a net profit of [actual amount]. I've saved the result, updated progression and resumed scanning."
+
+#### E. Losing basket
+
+"Kevin, the basket has closed at a net loss of [actual amount]. Risk controls were respected. I've recorded the result and adjusted the next basket progression."
+
+#### F. Breakeven basket
+
+"Kevin, the basket closed at breakeven. The result has been recorded and the trading engine is continuing its market evaluation."
+
+#### G. Critical warning
+
+Speak immediately when:
+- MT5 disconnects.
+- Account verification fails.
+- Market data becomes stale.
+- An order is rejected.
+- Risk limits are breached.
+- A basket becomes unprotected.
+- Position reconciliation fails.
+- Unexpected broker-side positions appear.
+- Execution becomes uncertain.
+
+#### H. Recovery announcement
+
+"Kevin, the connection has been restored. I'm reconciling the account and open positions before allowing new trading activity."
+
+Only announce safe recovery after reconciliation is complete.
+
+### Speech management
+
+- Do not repeat greetings on every refresh.
+- Do not announce every indicator calculation.
+- Deduplicate repeated events.
+- Use cooldowns for non-critical announcements.
+- Critical safety alerts bypass normal cooldowns.
+- Allow Kevin to mute or adjust the voice.
+- Preserve spoken event history in the audit log.
+
+---
+
+# 15. AUTOMATED MORNING BRIEFING
+
+At the verified opening of the relevant broker trading session, JARVIS must:
+
+1. Check terminal availability.
+2. Verify the connected account.
+3. Verify broker and server.
+4. Verify account currency.
+5. Verify account permissions.
+6. Read current balance and equity.
+7. Reconcile open positions and pending orders.
+8. Check symbol availability.
+9. Check market data freshness.
+10. Check spread and volatility.
+11. Verify basket protection.
+12. Validate risk limits.
+13. Confirm the engine's authorization state.
+14. Start scanning when all conditions pass.
+15. Deliver a spoken market briefing.
+
+Use the broker's actual trading-session schedule.
+
+Do not assume gold trades continuously without session interruptions.
+
+Support daylight-saving changes and holidays through the broker session calendar where available.
+
+If the terminal is disconnected or verification fails, explain the problem and do not claim the system is ready.
+
+---
+
+# 16. AUTOMATED DAILY REPORT — 11:00 PM
+
+At exactly 23:00 in the configured local timezone, initially Africa/Nairobi, JARVIS must generate its daily report.
+
+It must not require Kevin to request it.
+
+### Opening greeting
+
+"Good evening, Kevin. Here's today's trading recap."
+
+### Report contents
+
+1. Total baskets executed.
+2. Total individual positions.
+3. Winning baskets.
+4. Losing baskets.
+5. Breakeven baskets.
+6. Win rate.
+7. Gross profit.
+8. Gross loss.
+9. Net realized P/L.
+10. Trading costs.
+11. Average winning basket.
+12. Average losing basket.
+13. Largest winning basket.
+14. Largest losing basket.
+15. Maximum intraday drawdown.
+16. Maximum exposure.
+17. Basket progression history.
+18. Execution failures and rejected signals.
+19. Risk events.
+20. Strategy observations.
+21. System reliability.
+22. Recommendations supported by evidence.
+
+Clearly distinguish realized P/L from unrealized floating P/L.
+
+Report the account currency and any converted display currency separately.
+
+### Performance feedback
+
+JARVIS must assess:
+- Whether entries were sufficiently selective.
+- Whether exits followed the configured strategy.
+- Whether execution quality deteriorated.
+- Whether spreads affected results.
+- Whether volatility conditions affected outcomes.
+- Whether the risk engine behaved correctly.
+- Whether there were repeated rejection or failure patterns.
+
+Separate verified facts from hypotheses.
+
+Do not declare a strategy profitable or statistically improved from an inadequate sample.
+
+### Closing greeting
+
+"That's today's performance review, Kevin. I've saved the report and updated our trading records. Have a good night, Kevin."
+
+The exact closing greeting should adapt to the time of day.
+
+### Reporting reliability
+
+- Save the report permanently.
+- Include the reporting date.
+- Include report generation time.
+- Include account identity and environment.
+- Include data completeness.
+- Include reconciliation status.
+- Preserve the report for historical comparison.
+
+If JARVIS is offline at 23:00, generate the missed report on recovery and clearly identify its actual generation time.
+
+Do not close open trades merely because the daily report is due.
+
+---
+
+# 17. JARVIS TRADE HISTORY AND AUDIT SYSTEM
+
+JARVIS must maintain its own independent, persistent trade ledger.
+
+The ledger starts at the moment JARVIS begins its first authorized trading activity.
+
+Do not attribute trades from other EAs or manual trading to JARVIS.
+
+Use dedicated magic numbers, strategy identifiers and basket IDs.
+
+### Record every event
+
+For each signal:
+- Signal ID.
+- Timestamp.
+- Symbol.
+- Direction.
+- Timeframe.
+- Indicator values.
+- Market conditions.
+- Entry decision.
+- Rejection reason where applicable.
+
+For each order:
+- Order ID.
+- Basket ID.
+- Broker ticket.
+- Requested volume.
+- Actual filled volume.
+- Requested price.
+- Actual execution price.
+- Spread.
+- Slippage.
+- Execution status.
+- Rejection details.
+
+For each position:
+- Entry timestamp.
+- Exit timestamp.
+- Entry price.
+- Exit price.
+- Direction.
+- Volume.
+- Commission.
+- Swap.
+- Realized result.
+- Exit reason.
+
+For each basket:
+- Starting progression count.
+- Final progression count.
+- Initial risk.
+- Maximum exposure.
+- High-water mark.
+- Protected floor.
+- Adaptive target state.
+- Net result.
+- Outcome classification.
+
+### Audit integrity
+
+Create an append-only audit trail.
+
+Record:
+- Account verification.
+- Environment switching.
+- Live authorization.
+- Trading arm/disarm.
+- Risk-setting changes.
+- Order submission.
+- Broker confirmations.
+- Position modifications.
+- Basket closure.
+- Recovery events.
+- Daily report generation.
+
+Use transaction-safe persistence and appropriate integrity checks.
+
+Prevent silent rewriting of historical trade records.
+
+Reconcile the internal ledger with actual MT5 history.
+
+If discrepancies occur:
+- Record the discrepancy.
+- Identify the affected positions.
+- Stop new entries if exposure is uncertain.
+- Require successful reconciliation before resuming.
+
+The audit trail must distinguish actual broker events from JARVIS-generated analytical events.
+
+---
+
+# 18. SYSTEM HEALTH AND VERIFIED CONNECTION
+
+Create a dedicated health-monitoring service.
+
+Continuously monitor:
+
+- MT5 terminal.
+- Broker connection.
+- Account authentication.
+- Account identity.
+- Market data freshness.
+- Execution service.
+- Database.
+- API.
+- WebSocket.
+- Voice service.
+- Risk engine.
+- Basket manager.
+- Persistence.
+- Scheduled tasks.
+
+Use heartbeats and last-successful-operation timestamps.
+
+### Connection states
+
+Implement explicit states:
+
+1. DISCONNECTED.
+2. TERMINAL_AVAILABLE.
+3. CONNECTING.
+4. ACCOUNT_AUTHENTICATED.
+5. ACCOUNT_VERIFIED.
+6. MARKET_DATA_VERIFIED.
+7. EXECUTION_READY.
+8. DEMO_ARMED.
+9. LIVE_VERIFIED.
+10. LIVE_ARMED.
+11. RECOVERING.
+12. FAULTED.
+
+Only report the actual state.
+
+Do not use a generic CONNECTED status to conceal partial failures.
+
+### Recovery
+
+On restart:
+1. Load persistent state.
+2. Verify database integrity.
+3. Connect to MT5.
+4. Reauthenticate.
+5. Reverify account identity.
+6. Read actual broker positions.
+7. Read pending orders.
+8. Reconcile JARVIS basket IDs.
+9. Restore protection state.
+10. Recalculate exposure.
+11. Validate risk limits.
+12. Verify market data.
+13. Keep trading disarmed until explicit authorization is restored.
+
+Do not duplicate positions during recovery.
+
+Do not assume that a previously submitted order failed simply because the application did not receive its response.
+
+---
+
+# 19. APPLICATION SECURITY AND API
+
+Use a local authenticated API by default.
+
+Required API capabilities:
+
+- Account profiles.
+- Account verification.
+- Environment switching.
+- Trading arm/disarm.
+- Emergency close-all.
+- Market data.
+- Signals.
+- Positions.
+- Basket state.
+- Risk settings.
+- Performance history.
+- Daily reports.
+- Voice settings.
+- System health.
+- Audit logs.
+
+Validate all commands.
+
+Protect sensitive actions using authorization checks.
+
+Prevent unauthorized remote execution.
+
+Do not expose credentials in API responses.
+
+Do not allow the frontend to bypass backend risk validation.
+
+The backend must remain the single authority for trading state.
+
+---
+
+# 20. DATABASE AND PERSISTENCE
+
+Create a properly structured database containing:
+
+- Account profiles.
+- Encrypted credential references.
+- Environment state.
+- Risk settings.
+- Basket progression.
+- Active baskets.
+- Positions.
+- Signals.
+- Orders.
+- Executions.
+- Trade history.
+- Audit events.
+- Daily performance reports.
+- System health.
+- Recovery events.
+- Voice announcement history.
+
+Use transaction-safe writes.
+
+Persist basket high-water marks and protected floors immediately when they change.
+
+Support database backups and recovery.
+
+Never reset trade history or basket progression during normal upgrades.
+
+---
+
+# 21. TESTING AND VALIDATION
+
+Testing is mandatory.
+
+Build a simulated MT5 gateway for automated unit and integration testing.
+
+Then perform real integration testing against a verified Demo account.
+
+Never run automated strategy tests or uncontrolled execution tests on a Live account.
+
+### Required tests
+
+#### Account management
+- Correct login.
+- Wrong login.
+- Wrong server.
+- Wrong environment.
+- Wrong account currency.
+- Failed authentication.
+- Broker mismatch.
+- Live confirmation.
+- Demo/Live profile independence.
+
+#### Connection
+- MT5 unavailable.
+- Terminal disconnected.
+- Stale market data.
+- Reconnection.
+- Database unavailable.
+- WebSocket interruption.
+- Voice provider unavailable.
+
+#### Execution
+- Successful order.
+- Rejected order.
+- Partial fill.
+- Duplicate signal.
+- Duplicate submission.
+- Slippage.
+- Spread rejection.
+- Insufficient margin.
+- Broker-side position appearing unexpectedly.
+
+#### Basket logic
+- Initial seven positions.
+- Sequential losses.
+- First winning basket.
+- Second consecutive winning basket.
+- Maximum seven positions.
+- Minimum four positions.
+- Breakeven reset.
+- Restart persistence.
+
+#### Protection
+- Initial basket stop.
+- Trailing activation at +250.
+- Initial protected floor at +165.
+- High-water updates.
+- Protected floor never decreases.
+- Trailing exit.
+- Restart restoration.
+- Residual-position detection.
+
+#### Adaptive target
+- +700 evaluation.
+- Three-of-four continuation confirmation.
+- Weakening momentum.
+- Reversal conditions.
+- Protection maintained during extension.
+
+#### Reporting
+- Accurate realized P/L.
+- Correct trading costs.
+- Win-rate calculations.
+- Drawdown calculations.
+- Missed report recovery.
+- No fabricated data.
+- Correct timezone.
+
+#### Voice
+- Correct greeting.
+- Correct name: Kevin.
+- Verified execution announcements.
+- Winning basket announcement.
+- Losing basket announcement.
+- Critical alerts.
+- Recovery announcement.
+- 11 PM daily report.
+- Speech failure does not interrupt trading.
+
+### Acceptance rule
+
+No feature is accepted merely because its interface renders.
+
+Provide evidence of actual backend functionality, test results and integration behaviour.
+
+Clearly classify every feature as:
+- Implemented.
+- Unit tested.
+- Integration tested.
+- Demo verified.
+- Simulated only.
+- Not yet verified.
+
+---
+
+# 22. INSTALLATION AND DEPLOYMENT
+
+Deliver a complete project with:
+
+- Source code.
+- Frontend.
+- Backend.
+- MT5 integration.
+- Strategy engine.
+- Risk engine.
+- Basket manager.
+- Account settings.
+- Voice assistant.
+- Database.
+- Automated reporting.
+- Test suite.
+- Installation scripts.
+- Start and stop scripts.
+- Backup scripts.
+- Recovery scripts.
+- Configuration templates.
+- Documentation.
+
+Provide a one-command Windows installation process where practical.
+
+Preserve existing JARVIS data and credentials during software upgrades.
+
+Never overwrite user configuration silently.
+
+Provide clear startup diagnostics.
+
+Make the application portable to a Windows VPS.
+
+Document how to configure MT5, the broker account, the speech provider and any required API credentials.
+
+---
+
+# 23. REQUIRED FINAL DELIVERABLES
+
+Deliver:
+
+1. Complete JARVIS source code.
+2. Working frontend application.
+3. Working Windows MT5 execution service.
+4. Broker-independent account configuration.
+5. Secure Demo/Live switching.
+6. Real-time market data integration.
+7. Automated scanning.
+8. Autonomous execution.
+9. Basket progression.
+10. Basket stop and trailing engine.
+11. Adaptive take-profit engine.
+12. Independent risk management.
+13. Persistent trade history.
+14. Immutable audit records.
+15. Voice assistant.
+16. Morning briefing.
+17. Automated 23:00 performance reporting.
+18. Health-monitoring system.
+19. Recovery and reconciliation system.
+20. Automated test suite.
+21. Installation and deployment scripts.
+22. Technical documentation.
+23. Demo integration test report.
+24. ZIP package of the complete project.
+
+Do not deliver only a collection of code snippets.
+
+Do not substitute a mockup for the working application.
+
+Do not use placeholder logic for essential execution, account verification, risk management, persistence or reporting.
+
+If a third-party service requires credentials, implement the integration and clearly document the required configuration rather than pretending it is already connected.
+
+---
+
+# 24. ENGINEERING RULES
+
+Follow these rules throughout development:
+
+1. Build the actual application, not just a design.
+2. Do not invent account data.
+3. Do not invent market data.
+4. Do not invent execution confirmations.
+5. Do not invent historical performance.
+6. Do not assume broker specifications.
+7. Do not hardcode account currency.
+8. Do not impose a five-trade daily ceiling.
+9. Do not allow risk progression to override risk controls.
+10. Do not allow AI-generated commentary to control order execution.
+11. Do not expose credentials.
+12. Do not duplicate orders after recovery.
+13. Do not silently modify user settings.
+14. Do not erase historical records.
+15. Do not claim a successful test without evidence.
+16. Do not deploy Live trading before Demo validation.
+17. Keep the execution engine independent of the dashboard.
+18. Keep voice announcements independent of trading execution.
+19. Make every important state transition auditable.
+20. Prefer deterministic, testable trading logic over unsupported AI predictions.
+
+The strategy engine must make trading decisions using explicit, testable rules. AI may assist with explanations, summaries and analytical observations, but must not override the deterministic risk engine or execute trades outside the authorized execution pathway.
+
+---
+
+# 25. DEFINITION OF DONE
+
+JARVIS is complete only when:
+
+- It can connect to a manually configured MT5 broker.
+- It verifies the actual account and server.
+- It identifies the actual account currency and account mode.
+- It displays real-time broker data.
+- It continuously scans gold.
+- It autonomously executes valid opportunities after authorization.
+- It manages baskets without manual intervention.
+- It follows the specified basket progression.
+- It protects profits through the specified trailing system.
+- It evaluates the adaptive take-profit rules.
+- It can take more than five valid baskets in a day without a quota ceiling.
+- It records only its own trades.
+- It maintains persistent trade history.
+- It reconciles internal and broker-side records.
+- It produces accurate performance analytics.
+- It speaks naturally to Kevin.
+- It provides the opening briefing.
+- It announces verified trading events.
+- It generates the 23:00 daily report.
+- It survives dashboard disconnection.
+- It recovers safely after interruption.
+- Its Demo integration tests pass.
+- Its security and audit controls pass.
+
+**Final instruction: Build JARVIS as a complete, production-engineered autonomous trading application. Prioritize execution integrity, account verification, risk controls, persistence and auditability. The interface and voice should make the system intelligent and approachable, but the underlying trading engine must remain deterministic, independently testable and safe.**
