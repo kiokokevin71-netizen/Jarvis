@@ -61,6 +61,7 @@ interface Mt5Gateway {
     suspend fun testBridgeConnection(): Result<BridgeConnectionStatus> =
         Result.failure(UnsupportedOperationException("Bridge connection test is unavailable"))
 
+    // A successful local authorization is not enough: remote bridges must acknowledge ARM.
     suspend fun armExecution(login: String, server: String, environment: String): Result<Unit> =
         Result.success(Unit)
 
