@@ -358,7 +358,7 @@ class RemoteBridgeMt5Gateway(
         require(environment == "DEMO") { "This bridge build supports DEMO authorization only." }
         service().armExecution(authHeader(), ExecutionArmRequestDto(login, server, environment))
         val status = service().executionStatus(authHeader())
-        check(status.armed && status.login == login && status.server == server) {
+        check(status.armed && status.environment == "DEMO" && status.login == login && status.server == server) {
             "Bridge did not confirm the requested account is armed."
         }
     }
