@@ -22,6 +22,14 @@ data class BasketExecutionResult(
     val errorMessage: String? = null
 )
 
+data class BridgeConnectionStatus(
+    val status: String,
+    val mt5Initialized: Boolean,
+    val mt5Connected: Boolean,
+    val executionArmed: Boolean,
+    val mode: String
+)
+
 data class BasketCloseResult(
     val success: Boolean,
     val closedTickets: List<Long>,
@@ -41,6 +49,23 @@ interface Mt5Gateway {
         decryptedPassword: String,
         decryptedApiToken: String
     ): Result<AccountRuntimeInfo>
+
+    /**
+     * Read the already verified bridge session without repeating MT5 login.
+     * Remote implementations must not disarm as a side effect.
+     */
+    suspend fun refreshVerifiedAccount(): Result<AccountRuntimeInfo> =
+        Result.failure(UnsupportedOperationException("Read-only bridge refresh is unavailable"))
+
+    suspend fun testBridgeConnection(): Result<BridgeConnectionStatus> =
+        Result.failure(UnsupportedOperationException("Bridge connection test is unavailable"))
+
+    suspend fun armExecution(login: String, server: String, environment: String): Result<Unit> =
+        Result.success(Unit)
+
+    suspend fun disarmExecution(): Result<Unit> = Result.success(Unit)
+
+    suspend fun executionIsArmed(): Result<Boolean> = Result.success(true)
 
     suspend fun resolveGoldSymbol(preferredSymbol: String = "XAUUSD"): Result<SymbolSpec>
 
