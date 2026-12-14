@@ -33,8 +33,9 @@ The installer generates a cryptographically strong token once. Existing .env is 
 
 ## Execution safety
 - Bridge starts DISARMED on every process start.
-- Only a verified DEMO account can be armed; LIVE/REAL verification is rejected.
-- Re-verification and shutdown clear authorization.
+- By default, a successful fresh verification of the intended DEMO account automatically arms that verified session for the existing Android client (`AUTO_ARM_DEMO_AFTER_VERIFY=true`). Set it to `false` to require the app's explicit ARM request.
+- Auto-arm is refused if MT5 is disconnected or trading permissions are unavailable. LIVE/REAL verification is rejected.
+- Re-verification resets authorization before validating the new session; shutdown clears authorization.
 - Basket open is blocked until an explicit DEMO arm request.
 - close_all is limited to positions with the configured Jarvis magic number.
 - Multi-order basket opening is not atomic. A failed basket triggers best-effort rollback; reconcile the MT5 terminal before retrying.
