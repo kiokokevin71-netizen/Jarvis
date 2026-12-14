@@ -54,6 +54,7 @@ interface Mt5Gateway {
      * Read the already verified bridge session without repeating MT5 login.
      * Remote implementations must not disarm as a side effect.
      */
+    // Remote bridge refresh reads the existing verified session; it must not repeat login or clear ARM state.
     suspend fun refreshVerifiedAccount(): Result<AccountRuntimeInfo> =
         Result.failure(UnsupportedOperationException("Read-only bridge refresh is unavailable"))
 
