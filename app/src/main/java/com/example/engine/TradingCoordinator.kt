@@ -1323,6 +1323,7 @@ class TradingCoordinator(
      */
     suspend fun emergencyCloseAll(): Result<Unit> = cycleMutex.withLock {
         val gateway = activeGateway()
+        if (gateway is RemoteBridgeMt5Gateway) gateway.disarmExecution()
         val clearedAuths = CoordinatorRuntimeState.defaultAuthorizations()
         val activeBasket = repository.getActiveBasketSnapshot()
 
@@ -1566,6 +1567,15 @@ class TradingCoordinator(
         }
         if (res.isSuccess) {
             val runtime = res.getOrThrow()
+            if (gateway is RemoteBridgeMt5Gateway &&
+                _state.value.authorizations[env]?.isAuthorized == true &&
+                (!runtime.terminalConnected || !runtime.tradeAllowed)) {
+                forceDisarmOnIdentityChange(
+                    "MT5 terminal disconnected or trading permission revoked; remote execution authorization revoked.",
+                    timeProviderMs()
+                )
+                gateway.disarmExecution()
+            }
             _state.update { cur ->
                 val prevTel = cur.profileTelemetries[env] ?: ProfileTelemetry(env)
                 val updatedMap = cur.profileTelemetries.toMutableMap().apply {
@@ -1657,6 +1667,7 @@ class TradingCoordinator(
     }
 
     private suspend fun triggerFault(message: String) {
+        if (_state.value.connectionMode == ConnectionMode.MT5_BRIDGE) remoteBridgeGateway.disarmExecution()
         val clearedAuths = CoordinatorRuntimeState.defaultAuthorizations()
         repository.logEvent(LogCategory.FAULT, LogLevel.ERROR, "System fault halt", message, "JARVIS")
         _state.update { cur ->
