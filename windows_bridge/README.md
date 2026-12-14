@@ -12,7 +12,7 @@ Local Windows adapter for the Jarvis Android client and one MetaTrader 5 desktop
 1. Extract this directory to a stable location, e.g. C:\Jarvis\windows_bridge.
 2. Open MT5 and log into the intended DEMO account.
 3. Connect Tailscale on the Windows PC.
-4. Open PowerShell in this directory and run:
+4. Open PowerShell in this directory and run (use an Administrator PowerShell once if you want the installer to create the restricted firewall rule automatically):
 
    \`\`\`powershell
    Set-ExecutionPolicy -Scope Process Bypass
@@ -21,14 +21,14 @@ Local Windows adapter for the Jarvis Android client and one MetaTrader 5 desktop
    \`\`\`
 
 5. start.ps1 prints the local URL, Tailscale URL with explicit :8000, health URL, and bearer token.
-6. Configure the Android MT5 bridge profile with the Tailscale URL (e.g. http://100.x.y.z:8000/) and token.
+6. In Jarvis Settings, choose MT5 BRIDGE, enter the printed Tailscale URL (e.g. http://100.x.y.z:8000/) and token in the DEMO profile, save, then tap Test Bridge and Verify. After a passing preflight, explicitly authorize DEMO execution in the app.
 
 The installer generates a cryptographically strong token once. Existing .env is preserved on later installs. The token is stored only in the local ignored .env file. Never commit, screenshot, or share it. Rotate it locally if exposed.
 
 ## Network security
 - Use only over the private Tailscale network.
 - Do not configure router port forwarding or expose TCP 8000 to the public internet.
-- Restrict Windows Firewall inbound TCP 8000 to the Tailscale interface/address range.
+- The installer creates a Windows Firewall inbound TCP 8000 rule restricted to Tailscale peer addresses (100.64.0.0/10) when run elevated. Otherwise create that restricted rule manually; do not open the port to Any remote address.
 - HTTP is used within the private tailnet; this is not a public TLS service.
 
 ## Execution safety
