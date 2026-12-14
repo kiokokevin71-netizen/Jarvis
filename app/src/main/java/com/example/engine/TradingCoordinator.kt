@@ -144,6 +144,16 @@ class TradingCoordinator(
         } else {
             restoredMode
         }
+        if (effectiveStartupMode == ConnectionMode.MT5_BRIDGE) {
+            val (_, bridgeToken) = repository.getDecryptedCredentials(TradingEnvironment.DEMO)
+            if (demoProfile.bridgeUrl.isNotBlank() && bridgeToken.isNotBlank()) {
+                remoteBridgeGateway.updateEndpoint(demoProfile.bridgeUrl, bridgeToken)
+                val startupDisarm = remoteBridgeGateway.disarmExecution()
+                if (startupDisarm.isFailure) {
+                    repository.logEvent(LogCategory.FAULT, LogLevel.WARNING, "Startup remote DISARM could not be confirmed", startupDisarm.exceptionOrNull()?.message.orEmpty(), "JARVIS")
+                }
+            }
+        }
         if (effectiveStartupMode != restoredMode) {
             repository.setConnectionMode(effectiveStartupMode)
         }
@@ -283,6 +293,12 @@ class TradingCoordinator(
             _state.update { it.copy(lastDecisionSummary = "Cannot use Simulation mode while LIVE environment is active.") }
             return@withLock
         }
+        if (_state.value.connectionMode == ConnectionMode.MT5_BRIDGE && mode != ConnectionMode.MT5_BRIDGE) {
+            val disarmResult = remoteBridgeGateway.disarmExecution()
+            if (disarmResult.isFailure) {
+                repository.logEvent(LogCategory.FAULT, LogLevel.WARNING, "Bridge disarm not confirmed during gateway switch", disarmResult.exceptionOrNull()?.message.orEmpty(), "JARVIS")
+            }
+        }
 
         // Changing gateway mode invalidates all previous authorizations
         pendingPreflights.clear()
@@ -367,7 +383,9 @@ class TradingCoordinator(
         // Account isolation: if verification failed or identity changed on an authorized profile, immediately disarm!
         if (existingAuth?.isAuthorized == true) {
             val currentIdentity = report.runtimeInfo?.toIdentity(targetEnv)
-            if (!report.passed || currentIdentity == null || !currentIdentity.matches(existingAuth.authorizedIdentity)) {
+            val bridgeReverification = gateway is RemoteBridgeMt5Gateway
+            if (bridgeReverification || !report.passed || currentIdentity == null ||
+                !currentIdentity.matches(existingAuth.authorizedIdentity)) {
                 auths = auths.toMutableMap().apply {
                     put(
                         targetEnv,
@@ -376,7 +394,9 @@ class TradingCoordinator(
                             isAuthorized = false,
                             authorizedIdentity = null,
                             authorizedAtMs = null,
-                            lastStatusNote = "DISARMED: Verification failed or identity changed"
+                            lastStatusNote = if (bridgeReverification && report.passed)
+                                "DISARMED: Fresh bridge verification requires explicit re-authorization"
+                            else "DISARMED: Verification failed or identity changed"
                         )
                     )
                 }
@@ -387,7 +407,9 @@ class TradingCoordinator(
                     category = LogCategory.ACCOUNT,
                     level = LogLevel.WARNING,
                     message = "${targetEnv.name} auto-disarmed during verification",
-                    details = report.summaryMessage,
+                    details = if (bridgeReverification && report.passed)
+                        "Bridge re-verification revoked the previous remote authorization. Operator must authorize again."
+                    else report.summaryMessage,
                     source = "JARVIS"
                 )
             }
