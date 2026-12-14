@@ -1,9 +1,9 @@
-$ErrorActionPreference = "Stop"
 param(
   [string]$TargetPath = (Join-Path $env:USERPROFILE "Jarvis-Bridge-Deploy\Jarvis-feature-jarvis-windows-mt5-bridge\windows_bridge"),
   [switch]$InstallDependencies
 )
 
+$ErrorActionPreference = "Stop"
 $SourcePath = (Resolve-Path $PSScriptRoot).Path
 $TargetPath = [System.IO.Path]::GetFullPath($TargetPath)
 
