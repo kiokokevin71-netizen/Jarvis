@@ -306,6 +306,7 @@ fun SettingsTab(
     ) -> Unit,
     onUpdateDisplayCurrency: (TradingEnvironment, String) -> Unit,
     onVerifyProfile: (TradingEnvironment) -> Unit,
+    onTestBridgeConnection: (TradingEnvironment) -> Unit,
     onEnableAutoExecution: (TradingEnvironment) -> Unit,
     onDisarmDemo: () -> Unit,
     onDisarmLive: () -> Unit,
@@ -417,6 +418,7 @@ fun SettingsTab(
                     expandedCredentialEditor = if (expandedCredentialEditor == TradingEnvironment.DEMO) null else TradingEnvironment.DEMO
                 },
                 onVerify = { onVerifyProfile(TradingEnvironment.DEMO) },
+                onTestBridgeConnection = { onTestBridgeConnection(TradingEnvironment.DEMO) },
                 onEnableAutoExecution = { onEnableAutoExecution(TradingEnvironment.DEMO) },
                 onDisarm = onDisarmDemo,
                 onSaveProfile = { broker, server, login, pass, token, url, type, curr, dispCurr ->
@@ -449,6 +451,7 @@ fun SettingsTab(
                     expandedCredentialEditor = if (expandedCredentialEditor == TradingEnvironment.LIVE) null else TradingEnvironment.LIVE
                 },
                 onVerify = { onVerifyProfile(TradingEnvironment.LIVE) },
+                onTestBridgeConnection = { onTestBridgeConnection(TradingEnvironment.LIVE) },
                 onEnableAutoExecution = { onEnableAutoExecution(TradingEnvironment.LIVE) },
                 onDisarm = onDisarmLive,
                 onSaveProfile = { broker, server, login, pass, token, url, type, curr, dispCurr ->
@@ -537,6 +540,7 @@ private fun IndependentAccountProfileCard(
     isEditingCredentials: Boolean,
     onToggleEditCredentials: () -> Unit,
     onVerify: () -> Unit,
+    onTestBridgeConnection: () -> Unit,
     onEnableAutoExecution: () -> Unit,
     onDisarm: () -> Unit,
     onSaveProfile: (String, String, String, String, String, String, String, String, String) -> Unit,
@@ -646,6 +650,15 @@ private fun IndependentAccountProfileCard(
                 Icon(Icons.Filled.VerifiedUser, contentDescription = "Verify ${environment.name}", tint = JarvisCyan, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Verify", color = JarvisCyan, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+
+            OutlinedButton(
+                onClick = onTestBridgeConnection,
+                border = BorderStroke(1.dp, ElectricBlue),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(0.85f).testTag("test_bridge_${environment.name.lowercase()}")
+            ) {
+                Text("Test Bridge", color = ElectricBlue, fontWeight = FontWeight.Bold, maxLines = 1)
             }
         }
 
