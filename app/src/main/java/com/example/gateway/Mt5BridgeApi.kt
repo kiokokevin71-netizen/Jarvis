@@ -364,10 +364,8 @@ class RemoteBridgeMt5Gateway(
     }
 
     override suspend fun disarmExecution(): Result<Unit> = runCatching {
-        service().disarmExecution(authHeader())
-        check(!service().executionStatus(authHeader()).armed) {
-            "Bridge did not confirm DISARM."
-        }
+        val response = service().disarmExecution(authHeader())
+        check(response["armed"] == false) { "Bridge did not acknowledge DISARM." }
     }
 
     override suspend fun executionIsArmed(): Result<Boolean> = runCatching {
