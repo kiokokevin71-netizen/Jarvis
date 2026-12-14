@@ -185,6 +185,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun testBridgeConnection(environment: TradingEnvironment) {
+        viewModelScope.launch {
+            val result = coordinator.testBridgeConnection(environment)
+            localUiState.value = localUiState.value.copy(
+                feedbackBanner = result.fold(
+                    { status ->
+                        "Bridge reachable (${status.service}:${status.port}). MT5 initialized=${status.mt5Initialized}, connected=${status.mt5Connected}, execution armed=${status.executionArmed}, mode=${status.mode}."
+                    },
+                    { error -> "Bridge connection test failed: ${error.message ?: "Unknown error"}" }
+                )
+            )
+        }
+    }
+
     fun verifyActiveProfile() {
         verifyProfile(uiState.value.runtime.activeEnvironment)
     }
