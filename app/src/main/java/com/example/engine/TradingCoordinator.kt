@@ -339,6 +339,16 @@ class TradingCoordinator(
         notifyServiceState()
     }
 
+    suspend fun testBridgeConnection(environment: TradingEnvironment): Result<com.example.gateway.BridgeConnectionStatus> {
+        val profile = repository.getAccountProfile(environment)
+        val (_, token) = repository.getDecryptedCredentials(environment)
+        if (profile.bridgeUrl.isBlank() || token.isBlank()) {
+            return Result.failure(IllegalStateException("Save the Tailscale bridge URL and bearer token first."))
+        }
+        remoteBridgeGateway.updateEndpoint(profile.bridgeUrl, token)
+        return remoteBridgeGateway.testBridgeConnection()
+    }
+
     /**
      * Verifies either DEMO or LIVE account independently without changing execution authorization.
      */
@@ -450,6 +460,10 @@ class TradingCoordinator(
      * Called whenever profile login/server/broker/password are modified so stale authorization is invalidated immediately.
      */
     suspend fun invalidateAuthorizationOnProfileChange(environment: TradingEnvironment) = cycleMutex.withLock {
+        if (environment == TradingEnvironment.LIVE || _state.value.connectionMode == ConnectionMode.MT5_BRIDGE) {
+            val remoteDisarm = remoteBridgeGateway.disarmExecution()
+            if (remoteDisarm.isFailure) repository.logEvent(LogCategory.FAULT, LogLevel.WARNING, "Remote bridge disarm not confirmed after profile edit", remoteDisarm.exceptionOrNull()?.message.orEmpty(), "JARVIS")
+        }
         pendingPreflights.remove(environment)
         val cur = _state.value
         val updatedAuths = cur.authorizations.toMutableMap().apply {
@@ -591,6 +605,9 @@ class TradingCoordinator(
         val riskConfig = repository.getRiskConfigSnapshot()
         val activeBasket = repository.getActiveBasketSnapshot()
         val gateway = if (targetEnvironment == TradingEnvironment.LIVE) remoteBridgeGateway else activeGateway()
+        if (gateway is RemoteBridgeMt5Gateway && targetEnvironment != TradingEnvironment.DEMO) {
+            return@withLock Result.failure(IllegalStateException("This Windows bridge build is DEMO_ONLY. LIVE execution is disabled."))
+        }
 
         // Re-verify fresh state right before arming (never rely on stale preflight alone)
         val freshPreflight = accountManager.prepareAuthorizationPreflight(
@@ -642,6 +659,27 @@ class TradingCoordinator(
             return@withLock Result.failure(
                 IllegalStateException("Open ${activeBasket.environment.name} basket ${activeBasket.basketId} prevents authorizing ${targetEnvironment.name}.")
             )
+        }
+
+        if (gateway is RemoteBridgeMt5Gateway) {
+            val armResult = gateway.armExecution(
+                login = freshPreflight.verifiedIdentity.login,
+                server = freshPreflight.verifiedIdentity.server,
+                environment = targetEnvironment.name
+            )
+            if (armResult.isFailure) {
+                gateway.disarmExecution()
+                return@withLock Result.failure(
+                    IllegalStateException("Windows bridge refused ARM: ${armResult.exceptionOrNull()?.message ?: "unknown bridge error"}")
+                )
+            }
+            val armedCheck = gateway.executionIsArmed()
+            if (armedCheck.isFailure || armedCheck.getOrNull() != true) {
+                gateway.disarmExecution()
+                return@withLock Result.failure(
+                    IllegalStateException("Bridge ARM was not independently confirmed. Jarvis remains DISARMED.")
+                )
+            }
         }
 
         val now = timeProviderMs()
@@ -762,6 +800,9 @@ class TradingCoordinator(
     ) = cycleMutex.withLock {
         val cur = _state.value
         val now = timeProviderMs()
+        val shouldDisarmRemote = targetEnvironment == TradingEnvironment.LIVE ||
+            (targetEnvironment == TradingEnvironment.DEMO && cur.connectionMode == ConnectionMode.MT5_BRIDGE)
+        val remoteDisarmResult = if (shouldDisarmRemote) remoteBridgeGateway.disarmExecution() else Result.success(Unit)
         val disarmedAuth = AccountExecutionAuthorization(
             environment = targetEnvironment,
             isAuthorized = false,
@@ -797,7 +838,8 @@ class TradingCoordinator(
                 liveActivationConfirmed = updatedAuths[TradingEnvironment.LIVE]?.isAuthorized == true,
                 authorizations = updatedAuths,
                 profileTelemetries = updatedTelemetries,
-                lastDecisionSummary = "${targetEnvironment.name} DISARMED: New entries blocked immediately.$openNote"
+                lastDecisionSummary = "${targetEnvironment.name} DISARMED: New entries blocked immediately.$openNote" +
+                    if (remoteDisarmResult.isFailure) " WARNING: Bridge did not confirm remote DISARM; check bridge connectivity." else ""
             )
         }
         updateHeartbeats(now)
@@ -1494,7 +1536,12 @@ class TradingCoordinator(
         val env = _state.value.activeEnvironment
         val profile = repository.getAccountProfile(env)
         val (pass, token) = repository.getDecryptedCredentials(env)
-        val res = activeGateway().connectAndVerify(profile, pass, token)
+        val gateway = activeGateway()
+        val res = if (gateway is RemoteBridgeMt5Gateway) {
+            gateway.refreshVerifiedAccount()
+        } else {
+            gateway.connectAndVerify(profile, pass, token)
+        }
         if (res.isSuccess) {
             val runtime = res.getOrThrow()
             _state.update { cur ->
@@ -1516,6 +1563,13 @@ class TradingCoordinator(
                 )
             }
         } else {
+            if (gateway is RemoteBridgeMt5Gateway && _state.value.authorizations[env]?.isAuthorized == true) {
+                forceDisarmOnIdentityChange(
+                    "Bridge account status became unavailable; execution authorization revoked.",
+                    timeProviderMs()
+                )
+                gateway.disarmExecution()
+            }
             _state.update { cur ->
                 val prevTel = cur.profileTelemetries[env] ?: ProfileTelemetry(env)
                 val updatedMap = cur.profileTelemetries.toMutableMap().apply {
@@ -1531,6 +1585,7 @@ class TradingCoordinator(
     }
 
     private suspend fun forceDisarmOnIdentityChange(reason: String, nowMs: Long) {
+        if (_state.value.connectionMode == ConnectionMode.MT5_BRIDGE) remoteBridgeGateway.disarmExecution()
         val clearedAuths = CoordinatorRuntimeState.defaultAuthorizations()
         repository.logEvent(LogCategory.FAULT, LogLevel.ERROR, "Account identity isolation disarm", reason, "JARVIS")
         _state.update { cur ->
