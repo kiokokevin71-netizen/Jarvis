@@ -26,7 +26,7 @@ jobs:
       - name: Parse PowerShell deployment scripts
         shell: pwsh
         run: |
-          $files = @("windows_bridge/install.ps1", "windows_bridge/start.ps1")
+          $files = @("windows_bridge/install.ps1", "windows_bridge/start.ps1", "windows_bridge/deploy.ps1")
           foreach ($file in $files) {
             $tokens = $null
             $errors = $null
