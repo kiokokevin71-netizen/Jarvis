@@ -423,7 +423,7 @@ class JarvisRepository(
             login = "12345678",
             hasStoredPassword = false,
             hasStoredApiToken = false,
-            bridgeUrl = "http://10.0.2.2:8000",
+            bridgeUrl = "",
             accountType = "Hedging Demo",
             currency = "USC",
             displayCurrency = "USD",
