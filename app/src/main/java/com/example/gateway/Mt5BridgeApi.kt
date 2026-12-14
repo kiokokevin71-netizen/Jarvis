@@ -71,6 +71,41 @@ data class VerifyResponseDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class ExecutionArmRequestDto(
+    val login: String,
+    val server: String,
+    val environment: String
+)
+
+@JsonClass(generateAdapter = true)
+data class ExecutionStatusDto(
+    val armed: Boolean,
+    val environment: String,
+    val login: String,
+    val server: String
+)
+
+@JsonClass(generateAdapter = true)
+data class BridgeStatusDto(
+    val status: String,
+    val service: String,
+    val port: Int,
+    val mt5_initialized: Boolean,
+    val mt5_connected: Boolean,
+    val execution_armed: Boolean,
+    val mode: String,
+    val timestamp_ms: Long
+) {
+    fun toDomain() = BridgeConnectionStatus(
+        status = status,
+        mt5Initialized = mt5_initialized,
+        mt5Connected = mt5_connected,
+        executionArmed = execution_armed,
+        mode = mode
+    )
+}
+
+@JsonClass(generateAdapter = true)
 data class QuoteDto(
     val symbol: String,
     val bid: Double,
@@ -166,6 +201,24 @@ data class CloseAllResponseDto(
 )
 
 interface Mt5BridgeService {
+    @GET("api/v1/bridge/status")
+    suspend fun bridgeStatus(@Header("Authorization") auth: String): BridgeStatusDto
+
+    @GET("api/v1/account/status")
+    suspend fun accountStatus(@Header("Authorization") auth: String): VerifyResponseDto
+
+    @POST("api/v1/execution/arm")
+    suspend fun armExecution(
+        @Header("Authorization") auth: String,
+        @Body request: ExecutionArmRequestDto
+    ): ExecutionStatusDto
+
+    @POST("api/v1/execution/disarm")
+    suspend fun disarmExecution(@Header("Authorization") auth: String): Map<String, Boolean>
+
+    @GET("api/v1/execution/status")
+    suspend fun executionStatus(@Header("Authorization") auth: String): ExecutionStatusDto
+
     @POST("api/v1/account/verify")
     suspend fun verifyAccount(
         @Header("Authorization") auth: String,
@@ -290,27 +343,57 @@ class RemoteBridgeMt5Gateway(
                 expected_environment = profile.environment.name
             )
         )
-        AccountRuntimeInfo(
-            login = resp.login,
-            broker = resp.broker,
-            server = resp.server,
-            isRealAccount = resp.is_real_account,
-            currency = resp.currency,
-            balance = resp.balance,
-            equity = resp.equity,
-            margin = resp.margin,
-            freeMargin = resp.free_margin,
-            marginLevelPct = resp.margin_level_pct,
-            leverage = resp.leverage,
-            marginMode = runCatching { AccountMarginMode.valueOf(resp.margin_mode.uppercase()) }
-                .getOrDefault(AccountMarginMode.HEDGING),
-            tradeAllowed = resp.trade_allowed,
-            terminalAvailable = resp.terminal_available,
-            terminalConnected = resp.terminal_connected,
-            resolvedGoldSymbol = resp.resolved_gold_symbol,
-            symbolSpec = resp.symbol_spec?.toDomain()
-        )
+        resp.toRuntime()
     }
+
+    override suspend fun refreshVerifiedAccount(): Result<AccountRuntimeInfo> = runCatching {
+        service().accountStatus(authHeader()).toRuntime()
+    }
+
+    override suspend fun testBridgeConnection(): Result<BridgeConnectionStatus> = runCatching {
+        service().bridgeStatus(authHeader()).toDomain()
+    }
+
+    override suspend fun armExecution(login: String, server: String, environment: String): Result<Unit> = runCatching {
+        require(environment == "DEMO") { "This bridge build supports DEMO authorization only." }
+        service().armExecution(authHeader(), ExecutionArmRequestDto(login, server, environment))
+        val status = service().executionStatus(authHeader())
+        check(status.armed && status.login == login && status.server == server) {
+            "Bridge did not confirm the requested account is armed."
+        }
+    }
+
+    override suspend fun disarmExecution(): Result<Unit> = runCatching {
+        service().disarmExecution(authHeader())
+        check(!service().executionStatus(authHeader()).armed) {
+            "Bridge did not confirm DISARM."
+        }
+    }
+
+    override suspend fun executionIsArmed(): Result<Boolean> = runCatching {
+        service().executionStatus(authHeader()).armed
+    }
+
+    private fun VerifyResponseDto.toRuntime() = AccountRuntimeInfo(
+        login = login,
+        broker = broker,
+        server = server,
+        isRealAccount = is_real_account,
+        currency = currency,
+        balance = balance,
+        equity = equity,
+        margin = margin,
+        freeMargin = free_margin,
+        marginLevelPct = margin_level_pct,
+        leverage = leverage,
+        marginMode = runCatching { AccountMarginMode.valueOf(margin_mode.uppercase()) }
+            .getOrDefault(AccountMarginMode.HEDGING),
+        tradeAllowed = trade_allowed,
+        terminalAvailable = terminal_available,
+        terminalConnected = terminal_connected,
+        resolvedGoldSymbol = resolved_gold_symbol,
+        symbolSpec = symbol_spec?.toDomain()
+    )
 
     override suspend fun resolveGoldSymbol(preferredSymbol: String): Result<SymbolSpec> = runCatching {
         service().resolveGoldSymbol(authHeader(), preferredSymbol).toDomain()
