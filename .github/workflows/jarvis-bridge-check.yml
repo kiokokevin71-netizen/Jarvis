@@ -7,7 +7,7 @@ on:
       - ".github/workflows/jarvis-bridge-check.yml"
   push:
     branches:
-      - "feature/jarvis-windows-mt5-bridge"
+      - "feature/**"
     paths:
       - "windows_bridge/**"
 
