@@ -366,7 +366,7 @@ class TradingCoordinator(
     }
 
     /**
-     * Verifies either DEMO or LIVE account independently without changing execution authorization.
+     * Verifies the selected account. Remote bridge re-verification always revokes prior ARM state.
      */
     suspend fun verifyProfile(targetEnv: TradingEnvironment = _state.value.activeEnvironment): VerificationReport = cycleMutex.withLock {
         val profile = repository.getAccountProfile(targetEnv)
@@ -1574,7 +1574,6 @@ class TradingCoordinator(
                     "MT5 terminal disconnected or trading permission revoked; remote execution authorization revoked.",
                     timeProviderMs()
                 )
-                gateway.disarmExecution()
             }
             _state.update { cur ->
                 val prevTel = cur.profileTelemetries[env] ?: ProfileTelemetry(env)
