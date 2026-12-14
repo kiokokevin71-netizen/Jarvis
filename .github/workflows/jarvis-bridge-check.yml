@@ -1,0 +1,25 @@
+name: Jarvis Windows Bridge Check
+
+on:
+  pull_request:
+    paths:
+      - "windows_bridge/**"
+      - ".github/workflows/jarvis-bridge-check.yml"
+  push:
+    branches:
+      - "feature/jarvis-windows-mt5-bridge"
+    paths:
+      - "windows_bridge/**"
+
+jobs:
+  python-syntax:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install bridge requirements
+        run: python -m pip install -r windows_bridge/requirements.txt
+      - name: Compile Python sources
+        run: python -m compileall -q windows_bridge
