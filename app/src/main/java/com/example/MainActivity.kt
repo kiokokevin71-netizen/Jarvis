@@ -167,6 +167,7 @@ fun JarvisAppRoot(
                             },
                             onUpdateDisplayCurrency = { env, dispCurr -> vm.updateDisplayCurrency(env, dispCurr) },
                             onVerifyProfile = { env -> vm.verifyProfile(env) },
+                            onTestBridgeConnection = { env -> vm.testBridgeConnection(env) },
                             onEnableAutoExecution = { env -> vm.requestEnableAutoExecution(env) },
                             onDisarmDemo = { vm.disarmDemo() },
                             onDisarmLive = { vm.disarmLive() },
