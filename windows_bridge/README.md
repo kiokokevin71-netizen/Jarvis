@@ -20,8 +20,8 @@ Local Windows adapter for the Jarvis Android client and one MetaTrader 5 desktop
    .\start.ps1
    \`\`\`
 
-5. start.ps1 prints the local URL, Tailscale URL with explicit :8000, health URL, and bearer token.
-6. In Jarvis Settings, choose MT5 BRIDGE, enter the printed Tailscale URL (e.g. http://100.x.y.z:8000/) and token in the DEMO profile, save, then tap Test Bridge and Verify. After a passing preflight, explicitly authorize DEMO execution in the app.
+5. start.ps1 reads the PC's own Tailscale MagicDNS name from `tailscale status --json` and prints the exact Android URL with `:8000`, health URL, MT5 executable path, and bearer token.
+6. In Jarvis Settings, choose MT5 BRIDGE, enter the printed **Android URL** (the PC MagicDNS hostname plus `:8000`) and token in the DEMO profile, save, then tap Test Bridge and Verify.
 
 The installer generates a cryptographically strong token once. Existing .env is preserved on later installs. The token is stored only in the local ignored .env file. Never commit, screenshot, or share it. Rotate it locally if exposed.
 
