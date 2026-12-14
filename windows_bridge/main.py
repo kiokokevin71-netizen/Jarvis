@@ -1,5 +1,5 @@
 from __future__ import annotations
-import logging, os, threading, time
+import logging, os, threading, time, secrets
 from typing import Optional
 import MetaTrader5 as mt5
 from dotenv import load_dotenv
@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 load_dotenv()
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 log = logging.getLogger("jarvis.bridge")
-TOKEN = os.getenv("JARVIS_API_TOKEN", "")
+TOKEN = os.getenv("JARVIS_API_TOKEN", "").strip()
 MAGIC = int(os.getenv("JARVIS_MAGIC", "7121401"))
 MAX_POSITIONS = int(os.getenv("MAX_BASKET_POSITIONS", "10"))
 MAX_LOT = float(os.getenv("MAX_LOT_PER_POSITION", "0.10"))
@@ -27,7 +27,8 @@ app = FastAPI(title="Jarvis MT5 Bridge", version="1.0.0")
 def auth(authorization: str = Header(default="")):
     if not TOKEN or TOKEN == "GENERATED_BY_INSTALLER":
         raise HTTPException(503, "Bridge token is not configured.")
-    if authorization != "Bearer " + TOKEN:
+    supplied = authorization[7:] if authorization.startswith("Bearer ") else ""
+    if not secrets.compare_digest(supplied, TOKEN):
         raise HTTPException(401, "Invalid bearer token.")
 
 def identity(info):
@@ -37,10 +38,37 @@ def disarm():
     global armed, armed_identity
     armed, armed_identity = False, None
 
+def initialize_terminal():
+    """Attach this bridge process to the installed desktop terminal and keep its IPC session alive."""
+    terminal = mt5.terminal_info()
+    if terminal is not None and terminal.connected:
+        return terminal
+    if terminal is not None:
+        try:
+            mt5.shutdown()
+        except Exception:
+            pass
+    kwargs = {"timeout": 15000}
+    if MT5_PATH:
+        kwargs["path"] = MT5_PATH
+    if not mt5.initialize(**kwargs):
+        raise RuntimeError("MT5 initialize failed in bridge process: " + str(mt5.last_error()))
+    terminal = mt5.terminal_info()
+    if terminal is None or not terminal.connected:
+        raise RuntimeError("MT5 terminal did not establish a connected IPC session: " + str(mt5.last_error()))
+    log.info("MT5 IPC connected: path=%s data_path=%s", terminal.path, terminal.data_path)
+    return terminal
+
 def ready():
-    terminal, info = mt5.terminal_info(), mt5.account_info()
+    try:
+        terminal = initialize_terminal()
+        info = mt5.account_info()
+    except Exception as exc:
+        raise HTTPException(503, "MT5 terminal/account unavailable in bridge process: " + str(exc))
     if terminal is None or info is None:
-        raise HTTPException(503, "MT5 terminal/account unavailable: " + str(mt5.last_error()))
+        raise HTTPException(503, "MT5 terminal/account unavailable in bridge process: " + str(mt5.last_error()))
+    if not terminal.connected:
+        raise HTTPException(503, "MT5 terminal is disconnected.")
     return info
 
 def verified_account():
@@ -119,6 +147,13 @@ class CloseRequest(BaseModel):
     basket_id: Optional[str] = None
     max_slippage_points: int = Field(ge=0, le=MAX_SLIPPAGE)
 
+@app.on_event("startup")
+def startup():
+    try:
+        initialize_terminal()
+    except Exception:
+        log.exception("MT5 startup attach failed; bridge will retry on the next API request.")
+
 @app.get("/health")
 def health():
     terminal, info = mt5.terminal_info(), mt5.account_info()
@@ -134,6 +169,10 @@ def verify(req: VerifyRequest):
         verified = None
         if req.expected_environment.upper() != "DEMO":
             raise HTTPException(403, "This bridge accepts DEMO accounts only.")
+        try:
+            mt5.shutdown()
+        except Exception:
+            pass
         kwargs = {"timeout": 15000, "login": int(req.login), "password": req.password, "server": req.server}
         if MT5_PATH:
             kwargs["path"] = MT5_PATH
@@ -168,6 +207,10 @@ def verify(req: VerifyRequest):
 
 @app.get("/api/v1/bridge/status", dependencies=[Depends(auth)])
 def bridge_status():
+    try:
+        initialize_terminal()
+    except Exception:
+        log.exception("Bridge status could not attach to MT5.")
     terminal, info = mt5.terminal_info(), mt5.account_info()
     return {"status": "ok", "service": "jarvis-mt5-bridge", "port": 8000,
             "mt5_initialized": bool(terminal),
@@ -298,6 +341,14 @@ def execution_status():
     return {"armed":bool(armed and armed_identity == identity(info)),
             "environment":"DEMO","login":str(info.login),"server":str(info.server)}
 
+def filling_type(symbol_info):
+    mode = int(symbol_info.filling_mode)
+    if mode & int(getattr(mt5, "SYMBOL_FILLING_FOK", 1)):
+        return mt5.ORDER_FILLING_FOK
+    if mode & int(getattr(mt5, "SYMBOL_FILLING_IOC", 2)):
+        return mt5.ORDER_FILLING_IOC
+    return mt5.ORDER_FILLING_RETURN
+
 def send_order(symbol, direction, volume, deviation, comment):
     s, t = get_symbol(symbol), mt5.symbol_info_tick(symbol)
     if t is None:
@@ -306,7 +357,7 @@ def send_order(symbol, direction, volume, deviation, comment):
     req = {"action":mt5.TRADE_ACTION_DEAL,"symbol":symbol,"volume":float(volume),
            "type":mt5.ORDER_TYPE_BUY if buy else mt5.ORDER_TYPE_SELL,
            "price":float(t.ask if buy else t.bid),"deviation":int(deviation),"magic":MAGIC,
-           "comment":comment[:31],"type_time":mt5.ORDER_TIME_GTC,"type_filling":s.filling_mode}
+           "comment":comment[:31],"type_time":mt5.ORDER_TIME_GTC,"type_filling":filling_type(s)}
     result = mt5.order_send(req)
     if result is None or result.retcode not in (mt5.TRADE_RETCODE_DONE, mt5.TRADE_RETCODE_DONE_PARTIAL):
         raise RuntimeError("Order rejected: " + str(getattr(result,"comment",mt5.last_error())))
@@ -331,7 +382,7 @@ def basket_open(req: BasketRequest):
         try:
             for i in range(req.position_count):
                 r = send_order(req.symbol,direction,req.lot_per_position,req.max_slippage_points,
-                               "J:"+req.basket_id[:24]+":"+str(i+1))
+                               "J:"+req.basket_id[:12]+":"+str(i+1))
                 opened.append(int(r.order))
             rows = mt5.positions_get(symbol=req.symbol) or []
             comments = {"J:"+req.basket_id[:12]+":"+str(i+1) for i in range(req.position_count)}
