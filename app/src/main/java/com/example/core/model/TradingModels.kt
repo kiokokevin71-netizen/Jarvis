@@ -114,6 +114,7 @@ enum class NavTab(val label: String) {
     POSITION_HISTORY("Position History"),
     PERFORMANCE_ANALYTICS("Performance Analytics"),
     RISK_MANAGEMENT("Risk Management"),
+    MT5_SERVER("MT5 Server"),
     SETTINGS("Settings"),
     SYSTEM_LOGS("System Logs"),
     VOICE_ASSISTANT("Voice Assistant")
@@ -130,6 +131,81 @@ enum class VoiceEventType(val label: String, val isCritical: Boolean) {
     RECOVERY_COMPLETE("Recovery & Reconciliation", true),
     DAILY_REPORT("23:00 Daily Recap", false)
 }
+
+enum class AlertTonePreset(val label: String) {
+    TACTICAL_CHIME("Tactical Chime"),
+    DOUBLE_PULSE("Double Pulse"),
+    SONAR_PING("Sonar Ping"),
+    URGENT_SIREN("Urgent Alarm"),
+    SILENT("Silent")
+}
+
+enum class HapticPatternPreset(val label: String) {
+    SOFT_PULSE("Soft Pulse"),
+    DOUBLE_TAP("Double Tap"),
+    TRIPLE_BURST("Triple Burst"),
+    CRITICAL_SOS("Critical SOS"),
+    OFF("Off")
+}
+
+enum class AlertEventKind(val label: String, val isCritical: Boolean) {
+    BASKET_TAKE_PROFIT("Basket Take-Profit Hit", false),
+    TRAILING_FLOOR_LOCKED("Trailing Floor Locked", false),
+    BASKET_STOP_LOSS("Basket Stop-Loss Hit", true),
+    MARGIN_WARNING("Margin / Drawdown Warning", true),
+    EMERGENCY_DISARM("Emergency Disarm Trigger", true),
+    EXECUTION_OPENED("Execution Opened", false)
+}
+
+enum class ExecutionLifecycleState(val label: String) {
+    NONE("IDLE / NO SIGNAL"),
+    DETECTED("DETECTED"),
+    VALIDATING("VALIDATING"),
+    VALIDATED("VALIDATED"),
+    ACCEPTED("ACCEPTED (Not Executed)"),
+    SUBMITTING("SUBMITTING TO MT5 BRIDGE"),
+    EXECUTED("EXECUTED"),
+    PARTIALLY_EXECUTED("PARTIALLY EXECUTED"),
+    REJECTED("REJECTED"),
+    FAILED("FAILED"),
+    CANCELLED("CANCELLED")
+}
+
+enum class BridgeErrorCategory(val label: String) {
+    NONE("None"),
+    AUTH_MISSING("Authentication Token Missing"),
+    AUTH_REJECTED("Invalid Authentication Token"),
+    BRIDGE_UNREACHABLE("Bridge Unreachable"),
+    TIMEOUT("Bridge Request Timeout"),
+    EXECUTION_DISARMED("Bridge Execution Disarmed"),
+    DEMO_ONLY_RESTRICTED("DEMO_ONLY Mode Restriction"),
+    INVALID_SYMBOL("Invalid Symbol"),
+    INVALID_VOLUME("Invalid Lot / Volume"),
+    VALIDATION_ERROR("Bridge Request Validation Error"),
+    MT5_ORDER_REJECTED("MT5 Order Rejected"),
+    SERVER_ERROR("Bridge Server Error"),
+    UNKNOWN("Execution Error")
+}
+
+data class ExecutionAttemptRecord(
+    val id: Long = 0,
+    val timestampMs: Long,
+    val signalId: String,
+    val basketId: String,
+    val environment: TradingEnvironment,
+    val symbol: String,
+    val direction: TradeDirection,
+    val requestedCount: Int,
+    val openedCount: Int,
+    val lotPerPosition: Double,
+    val maxSlippagePoints: Int,
+    val endpoint: String,
+    val httpStatus: Int? = null,
+    val lifecycleState: ExecutionLifecycleState,
+    val bridgeResponseSummary: String,
+    val errorCategory: String? = null,
+    val errorReason: String? = null
+)
 
 data class CurrencyConversionQuote(
     val fromCurrency: String,
@@ -492,6 +568,38 @@ data class VoiceAnnouncementRecord(
     val eventType: VoiceEventType,
     val spokenText: String,
     val deliveredViaTts: Boolean
+)
+
+data class AlertFeedbackSettings(
+    val audioAlertsEnabled: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = true,
+    val respectSystemSilentMode: Boolean = true,
+    val overrideSilentForCritical: Boolean = false,
+    val alertVolumePct: Int = 85,
+    val hapticIntensityPct: Int = 90,
+    val alertTakeProfitHit: Boolean = true,
+    val takeProfitTone: AlertTonePreset = AlertTonePreset.TACTICAL_CHIME,
+    val takeProfitHaptic: HapticPatternPreset = HapticPatternPreset.DOUBLE_TAP,
+    val alertMarginWarning: Boolean = true,
+    val marginWarningTone: AlertTonePreset = AlertTonePreset.DOUBLE_PULSE,
+    val marginWarningHaptic: HapticPatternPreset = HapticPatternPreset.TRIPLE_BURST,
+    val alertEmergencyDisarm: Boolean = true,
+    val emergencyDisarmTone: AlertTonePreset = AlertTonePreset.URGENT_SIREN,
+    val emergencyDisarmHaptic: HapticPatternPreset = HapticPatternPreset.CRITICAL_SOS,
+    val alertTrailingAndExecution: Boolean = true,
+    val executionTone: AlertTonePreset = AlertTonePreset.SONAR_PING,
+    val executionHaptic: HapticPatternPreset = HapticPatternPreset.SOFT_PULSE
+)
+
+data class AlertDispatchRecord(
+    val id: Long = 0,
+    val timestampMs: Long,
+    val eventKind: AlertEventKind,
+    val summary: String,
+    val audioPlayed: Boolean,
+    val hapticTriggered: Boolean,
+    val tonePreset: AlertTonePreset,
+    val hapticPreset: HapticPatternPreset
 )
 
 data class DailyReport(

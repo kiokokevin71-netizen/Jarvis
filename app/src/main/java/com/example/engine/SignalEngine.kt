@@ -34,15 +34,17 @@ class SignalEngine(
         val checks = mutableListOf<ConfirmationCheck>()
         val rejectionReasons = mutableListOf<String>()
 
-        // 1. Fresh market data check
-        val quoteAgeMs = nowMs - quote.timestampMs
-        val candleAgeSec = (nowMs / 1000L) - m1.closedCandleEpochSec
-        val dataFresh = quoteAgeMs in 0..20_000 && candleAgeSec in 0..300
+        // 1. Fresh market data check (tolerate small MT5/Windows forward clock skew and normalize seconds/ms)
+        val normalizedQuoteTsMs = if (quote.timestampMs in 1L..9_999_999_999L) quote.timestampMs * 1000L else quote.timestampMs
+        val quoteAgeMs = nowMs - normalizedQuoteTsMs
+        val candleEpochSec = if (m1.closedCandleEpochSec > 9_999_999_999L) m1.closedCandleEpochSec / 1000L else m1.closedCandleEpochSec
+        val candleAgeSec = (nowMs / 1000L) - candleEpochSec
+        val dataFresh = quoteAgeMs in -5_000L..20_000L && candleAgeSec in -60L..360L
         checks.add(
             ConfirmationCheck(
                 "Market Data Freshness",
                 dataFresh,
-                if (dataFresh) "Quote ${quoteAgeMs}ms old" else "Stale market feed (quoteAge=${quoteAgeMs}ms)"
+                if (dataFresh) "Quote ${quoteAgeMs}ms old" else "Stale market feed (quoteAge=${quoteAgeMs}ms, candleAge=${candleAgeSec}s)"
             )
         )
         if (!dataFresh) rejectionReasons.add("Market data is stale")

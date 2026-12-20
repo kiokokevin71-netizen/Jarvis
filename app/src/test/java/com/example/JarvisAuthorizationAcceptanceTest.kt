@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.model.ConnectionMode
 import com.example.core.model.EngineStatus
 import com.example.core.model.OpenPosition
 import com.example.core.model.OperationalState
@@ -66,6 +67,10 @@ class JarvisAuthorizationAcceptanceTest {
     private var bridgeRefuseCloseLeaveResidual = false
     @Volatile
     private var bridgeOpenCalls = 0
+    @Volatile
+    private var bridgeExecutionArmed = false
+    @Volatile
+    private var bridgeMode = "DEMO_AND_LIVE"
 
     @Before
     fun setUp() {
@@ -85,6 +90,8 @@ class JarvisAuthorizationAcceptanceTest {
         bridgePositions = mutableListOf()
         bridgeRefuseCloseLeaveResidual = false
         bridgeOpenCalls = 0
+        bridgeExecutionArmed = false
+        bridgeMode = "DEMO_AND_LIVE"
 
         httpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         httpServer.createContext("/") { exchange ->
@@ -107,7 +114,24 @@ class JarvisAuthorizationAcceptanceTest {
         val nowMs = System.currentTimeMillis()
 
         val (status, json) = when (path) {
-            "/api/v1/account/verify" -> {
+            "/health", "/api/v1/bridge/status" -> {
+                200 to """{"status":"ok","service":"jarvis-mt5-bridge","port":8000,"mt5_initialized":true,"mt5_connected":true,"execution_armed":$bridgeExecutionArmed,"mode":"$bridgeMode"}"""
+            }
+            "/api/v1/execution/arm" -> {
+                val env = Regex(""""environment"\s*:\s*"([^"]+)"""").find(body)?.groupValues?.get(1) ?: "DEMO"
+                val login = Regex(""""login"\s*:\s*(\d+)""").find(body)?.groupValues?.get(1)?.toLongOrNull() ?: 88001122L
+                val server = Regex(""""server"\s*:\s*"([^"]+)"""").find(body)?.groupValues?.get(1) ?: bridgeServer
+                bridgeExecutionArmed = true
+                200 to """{"armed":true,"execution_armed":true,"environment":"$env","mode":"$bridgeMode","login":$login,"server":"$server"}"""
+            }
+            "/api/v1/execution/disarm" -> {
+                bridgeExecutionArmed = false
+                200 to """{"armed":false,"execution_armed":false,"mode":"$bridgeMode"}"""
+            }
+            "/api/v1/execution/status" -> {
+                200 to """{"armed":$bridgeExecutionArmed,"execution_armed":$bridgeExecutionArmed,"mode":"$bridgeMode"}"""
+            }
+            "/api/v1/account/verify", "/api/v1/account/status" -> {
                 val floating = bridgePositions.sumOf { it.floatingProfit }
                 val equity = bridgeBalance + floating
                 200 to """
@@ -305,13 +329,29 @@ class JarvisAuthorizationAcceptanceTest {
         )
     }
 
+    private suspend fun prepareOfflineSimHarness() {
+        repository.ensureDefaultsInitialized()
+        repository.setConnectionMode(ConnectionMode.SIMULATION)
+        repository.updateAccountProfile(
+            environment = TradingEnvironment.DEMO,
+            broker = "Demo MT5 Broker (Sim)",
+            server = "Demo-Server-01",
+            login = "12345678",
+            newPasswordPlaintext = "SimPass123!",
+            newApiTokenPlaintext = "",
+            bridgeUrl = "",
+            accountType = "Demo Cent Hedging",
+            currency = "USC"
+        )
+    }
+
     // Acceptance Test 1: Demo connection without authorization cannot execute trades.
     @Test
     fun `AT1 demo connection without authorization cannot execute trades`() = runTest {
-        repository.ensureDefaultsInitialized()
+        prepareOfflineSimHarness()
         val sim = SimulatedMt5Gateway().apply { simulatedTrendBias = 0.25 }
         val coordinator = TradingCoordinator(repository, simulatedGateway = sim)
-        coordinator.initializeOnStartup()
+        coordinator.initializeOnStartup(allowOfflineSimHarness = true)
 
         assertTrue(coordinator.state.value.isConnected)
         assertTrue(coordinator.state.value.isAccountVerified)
@@ -327,10 +367,10 @@ class JarvisAuthorizationAcceptanceTest {
     // Acceptance Test 2: Explicit Demo authorization enables autonomous execution.
     @Test
     fun `AT2 explicit demo authorization enables autonomous execution`() = runTest {
-        repository.ensureDefaultsInitialized()
+        prepareOfflineSimHarness()
         val sim = SimulatedMt5Gateway().apply { simulatedTrendBias = 0.14 }
         val coordinator = TradingCoordinator(repository, simulatedGateway = sim)
-        coordinator.initializeOnStartup()
+        coordinator.initializeOnStartup(allowOfflineSimHarness = true)
 
         val preflight = coordinator.prepareExecutionAuthorization(TradingEnvironment.DEMO)
         assertTrue("Preflight failed: ${preflight.summaryMessage}", preflight.passed)
@@ -412,11 +452,11 @@ class JarvisAuthorizationAcceptanceTest {
     // Acceptance Test 5: Demo authorization cannot enable Live execution.
     @Test
     fun `AT5 demo authorization cannot enable live execution`() = runTest {
-        repository.ensureDefaultsInitialized()
+        prepareOfflineSimHarness()
         configureLiveProfile()
         val sim = SimulatedMt5Gateway().apply { simulatedTrendBias = 0.14 }
         val coordinator = TradingCoordinator(repository, simulatedGateway = sim, remoteBridgeGateway = newRemoteBridgeGateway())
-        coordinator.initializeOnStartup()
+        coordinator.initializeOnStartup(allowOfflineSimHarness = true)
 
         coordinator.confirmAccountCurrency("USC")
         val demoPreflight = coordinator.prepareExecutionAuthorization(TradingEnvironment.DEMO)
@@ -497,10 +537,10 @@ class JarvisAuthorizationAcceptanceTest {
     // Acceptance Test 8: Disarming prevents new entries.
     @Test
     fun `AT8 disarming prevents any new autonomous entries`() = runTest {
-        repository.ensureDefaultsInitialized()
+        prepareOfflineSimHarness()
         val sim = SimulatedMt5Gateway().apply { simulatedTrendBias = 0.25 }
         val coordinator = TradingCoordinator(repository, simulatedGateway = sim)
-        coordinator.initializeOnStartup()
+        coordinator.initializeOnStartup(allowOfflineSimHarness = true)
 
         coordinator.prepareExecutionAuthorization(TradingEnvironment.DEMO)
         assertTrue(coordinator.confirmExecutionAuthorization(TradingEnvironment.DEMO, "").isSuccess)
@@ -518,10 +558,10 @@ class JarvisAuthorizationAcceptanceTest {
     // Acceptance Test 9: Existing positions remain protected after disarming.
     @Test
     fun `AT9 existing positions remain open and trailing-protected after disarming`() = runTest {
-        repository.ensureDefaultsInitialized()
+        prepareOfflineSimHarness()
         val sim = SimulatedMt5Gateway().apply { simulatedTrendBias = 0.14 }
         val coordinator = TradingCoordinator(repository, simulatedGateway = sim)
-        coordinator.initializeOnStartup()
+        coordinator.initializeOnStartup(allowOfflineSimHarness = true)
 
         coordinator.prepareExecutionAuthorization(TradingEnvironment.DEMO)
         assertTrue(coordinator.confirmExecutionAuthorization(TradingEnvironment.DEMO, "").isSuccess)

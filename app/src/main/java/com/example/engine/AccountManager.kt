@@ -21,18 +21,32 @@ class AccountManager(
     private val repository: JarvisRepository
 ) {
 
+    private fun resolveEffectiveProfile(profile: AccountProfile, gateway: Mt5Gateway): Pair<AccountProfile, Boolean> {
+        val useEphemeralSim = gateway.isSimulated &&
+            profile.environment == TradingEnvironment.DEMO &&
+            (profile.login.isBlank() || profile.server.isBlank())
+        if (!useEphemeralSim) return profile to false
+        return profile.copy(
+            broker = profile.broker.ifBlank { "Demo MT5 Broker (Sim)" },
+            server = profile.server.ifBlank { "Demo-Server-01" },
+            login = profile.login.ifBlank { "12345678" },
+            currency = profile.currency.ifBlank { "USC" }
+        ) to true
+    }
+
     suspend fun verifyProfile(
         profile: AccountProfile,
         gateway: Mt5Gateway
     ): VerificationReport {
-        val (password, token) = repository.getDecryptedCredentials(profile.environment)
+        val (effectiveProfile, isEphemeralSim) = resolveEffectiveProfile(profile, gateway)
+        val (password, token) = repository.getDecryptedCredentials(effectiveProfile.environment)
         val checks = mutableListOf<VerificationCheckItem>()
 
-        if (profile.login.isBlank() || profile.server.isBlank()) {
+        if (effectiveProfile.login.isBlank() || effectiveProfile.server.isBlank()) {
             checks.add(VerificationCheckItem("1. Credentials Present", false, "Login and server must be configured"))
-            repository.updateVerificationResult(profile.environment, false, null, null, "Missing login or server")
+            repository.updateVerificationResult(effectiveProfile.environment, false, null, null, "Missing login or server")
             return VerificationReport(
-                environment = profile.environment,
+                environment = effectiveProfile.environment,
                 passed = false,
                 checks = checks,
                 runtimeInfo = null,
@@ -41,7 +55,7 @@ class AccountManager(
             )
         }
 
-        val runtimeResult = gateway.connectAndVerify(profile, password, token)
+        val runtimeResult = gateway.connectAndVerify(effectiveProfile, password, token)
         if (runtimeResult.isFailure) {
             val err = runtimeResult.exceptionOrNull()?.message ?: "MT5 verification failed"
             checks.add(VerificationCheckItem("1. Terminal Connectivity", false, err))
@@ -59,26 +73,28 @@ class AccountManager(
         val info = runtimeResult.getOrThrow()
         val spec = info.symbolSpec
 
-        val loginMatch = info.login.trim() == profile.login.trim()
-        val brokerMatch = profile.broker.isBlank() ||
-            info.broker.contains(profile.broker.trim().take(4), ignoreCase = true) ||
-            profile.broker.contains(info.broker.trim().take(4), ignoreCase = true)
-        val serverMatch = info.server.equals(profile.server.trim(), ignoreCase = true)
-        val envMatch = when (profile.environment) {
+        val loginMatch = info.login.trim() == effectiveProfile.login.trim()
+        val brokerMatch = effectiveProfile.broker.isBlank() ||
+            info.broker.contains(effectiveProfile.broker.trim().take(4), ignoreCase = true) ||
+            effectiveProfile.broker.contains(info.broker.trim().take(4), ignoreCase = true)
+        val serverMatch = info.server.equals(effectiveProfile.server.trim(), ignoreCase = true)
+        val envMatch = when (effectiveProfile.environment) {
             TradingEnvironment.DEMO -> !info.isRealAccount
             TradingEnvironment.LIVE -> info.isRealAccount
         }
         val hedgingOk = info.marginMode == AccountMarginMode.HEDGING
         val symbolOk = info.resolvedGoldSymbol != null && spec?.tradeAllowed == true
         val marketQuoteRes = if (symbolOk) gateway.fetchQuote(info.resolvedGoldSymbol!!) else Result.failure(IllegalStateException("No symbol"))
-        val marketDataCurrent = marketQuoteRes.isSuccess &&
-            (System.currentTimeMillis() - marketQuoteRes.getOrThrow().timestampMs) <= 20_000L
+        val rawQuoteTs = marketQuoteRes.getOrNull()?.timestampMs ?: 0L
+        val normQuoteTs = if (rawQuoteTs in 1L..9_999_999_999L) rawQuoteTs * 1000L else rawQuoteTs
+        val quoteAgeMs = System.currentTimeMillis() - normQuoteTs
+        val marketDataCurrent = marketQuoteRes.isSuccess && quoteAgeMs in -5_000L..20_000L
 
         checks.add(VerificationCheckItem("1. Terminal Available", info.terminalAvailable, if (info.terminalAvailable) "Ready" else "Unavailable"))
         checks.add(VerificationCheckItem("2. Terminal Connected", info.terminalConnected, if (info.terminalConnected) "Connected" else "Offline"))
-        checks.add(VerificationCheckItem("3. Account Login", loginMatch, "${info.login} (expected ${profile.login})"))
+        checks.add(VerificationCheckItem("3. Account Login", loginMatch, "${info.login} (expected ${effectiveProfile.login})"))
         checks.add(VerificationCheckItem("4. Broker / Company", brokerMatch && info.broker.isNotBlank(), info.broker.ifBlank { "Unspecified" }))
-        checks.add(VerificationCheckItem("5. Exact Server", serverMatch, "${info.server} (expected ${profile.server})"))
+        checks.add(VerificationCheckItem("5. Exact Server", serverMatch, "${info.server} (expected ${effectiveProfile.server})"))
         checks.add(VerificationCheckItem("6. Account Currency", info.currency.isNotBlank(), info.currency))
         checks.add(VerificationCheckItem("7. Balance & Equity", info.balance >= 0.0 && info.equity >= 0.0, "Bal=${"%.2f".format(info.balance)} / Eq=${"%.2f".format(info.equity)} ${info.currency}"))
         checks.add(VerificationCheckItem("8. Margin Free & Level", info.freeMargin >= 0.0, "Free=${"%.2f".format(info.freeMargin)} ${info.currency}, Level=${"%.1f".format(info.marginLevelPct)}%"))
@@ -92,26 +108,28 @@ class AccountManager(
         val allPassed = checks.all { it.passed }
         val summary = when {
             !info.terminalAvailable || !info.terminalConnected -> "Terminal offline or unavailable."
-            !envMatch && profile.environment == TradingEnvironment.DEMO ->
+            !envMatch && effectiveProfile.environment == TradingEnvironment.DEMO ->
                 "Rejected: DEMO profile connected to a REAL account."
-            !envMatch && profile.environment == TradingEnvironment.LIVE ->
+            !envMatch && effectiveProfile.environment == TradingEnvironment.LIVE ->
                 "Rejected: LIVE profile connected to a DEMO account."
-            !loginMatch -> "Rejected: Connected login (${info.login}) does not match profile login (${profile.login})."
-            !serverMatch -> "Rejected: Connected server (${info.server}) does not match profile server (${profile.server})."
+            !loginMatch -> "Rejected: Connected login (${info.login}) does not match profile login (${effectiveProfile.login})."
+            !serverMatch -> "Rejected: Connected server (${info.server}) does not match profile server (${effectiveProfile.server})."
             !hedgingOk -> "Rejected: Account uses NETTING mode; HEDGING is required for multi-position baskets."
             !allPassed -> "Verification failed: ${checks.first { !it.passed }.criterion}"
-            else -> "Verified ${profile.environment.name} account ${info.login} @ ${info.broker} (${info.currency}, ${info.marginMode.name})"
+            else -> "Verified ${effectiveProfile.environment.name}${if (isEphemeralSim) " [SIM]" else ""} account ${info.login} @ ${info.broker} (${info.currency}, ${info.marginMode.name})"
         }
 
-        repository.updateVerificationResult(
-            environment = profile.environment,
-            verified = allPassed,
-            verifiedCurrency = info.currency,
-            marginMode = info.marginMode,
-            error = if (allPassed) null else summary,
-            verifiedBroker = info.broker,
-            verifiedServer = info.server
-        )
+        if (!isEphemeralSim) {
+            repository.updateVerificationResult(
+                environment = effectiveProfile.environment,
+                verified = allPassed,
+                verifiedCurrency = info.currency,
+                marginMode = info.marginMode,
+                error = if (allPassed) null else summary,
+                verifiedBroker = info.broker,
+                verifiedServer = info.server
+            )
+        }
 
         return VerificationReport(
             environment = profile.environment,
@@ -166,7 +184,8 @@ class AccountManager(
             )
         }
 
-        val report = verifyProfile(profile, gateway)
+        val (effectiveProfile, _) = resolveEffectiveProfile(profile, gateway)
+        val report = verifyProfile(effectiveProfile, gateway)
         val info = report.runtimeInfo
 
         val step1Connect = report.terminalAvailable && report.terminalConnected && info != null
@@ -181,7 +200,7 @@ class AccountManager(
         val step2Identity = info != null &&
             report.accountAuthenticated &&
             report.brokerIdentityVerified &&
-            info.server.equals(profile.server.trim(), ignoreCase = true)
+            info.server.equals(effectiveProfile.server.trim(), ignoreCase = true)
         steps.add(
             VerificationCheckItem(
                 "2. Account Login, Broker & Server",
@@ -190,7 +209,10 @@ class AccountManager(
             )
         )
 
-        val step3Mode = info != null && when (targetEnvironment) {
+        val healthRes = if (!gateway.isSimulated) gateway.checkHealth().getOrNull() else null
+        val demoOnlyBlocked = targetEnvironment == TradingEnvironment.LIVE &&
+            healthRes?.mode.equals("DEMO_ONLY", ignoreCase = true)
+        val step3Mode = !demoOnlyBlocked && info != null && when (targetEnvironment) {
             TradingEnvironment.DEMO -> !info.isRealAccount
             TradingEnvironment.LIVE -> info.isRealAccount
         }
@@ -198,9 +220,11 @@ class AccountManager(
             VerificationCheckItem(
                 "3. Demo vs Live Verification",
                 step3Mode,
-                if (info != null) {
-                    if (info.isRealAccount) "REAL (Live) account confirmed" else "DEMO account confirmed"
-                } else "Unverified"
+                when {
+                    demoOnlyBlocked -> "Blocked: Bridge reports DEMO_ONLY mode; LIVE execution is disabled."
+                    info != null -> if (info.isRealAccount) "REAL (Live) account confirmed" else "DEMO account confirmed"
+                    else -> "Unverified"
+                }
             )
         )
 

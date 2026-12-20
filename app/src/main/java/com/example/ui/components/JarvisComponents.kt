@@ -13,11 +13,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,24 +52,31 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.model.Timeframe
 import com.example.engine.ChartSeries
 import com.example.ui.theme.CharcoalSurface
+import com.example.ui.theme.CyanBorderGlow
 import com.example.ui.theme.DeepBlueTint
 import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.GlassBottomSurface
+import com.example.ui.theme.GlassTopSurface
 import com.example.ui.theme.GoldAmber
 import com.example.ui.theme.JarvisCyan
 import com.example.ui.theme.LossCrimson
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.ObsidianDeep
 import com.example.ui.theme.PanelBorder
 import com.example.ui.theme.ProfitBright
 import com.example.ui.theme.ProfitEmerald
-import com.example.ui.theme.SlateCard
+import com.example.ui.theme.SapphireGlow
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -77,27 +86,318 @@ import kotlin.math.min
 import kotlin.math.sin
 
 @Composable
+fun CyberObsidianBackdrop(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianDeep)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            // Upper-center sapphire/cyan planetary glow inspired by cyber-glass reference
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        CyanBorderGlow.copy(alpha = 0.13f),
+                        SapphireGlow.copy(alpha = 0.05f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.52f, h * 0.16f),
+                    radius = max(w, h) * 0.65f
+                ),
+                radius = max(w, h) * 0.65f,
+                center = Offset(w * 0.52f, h * 0.16f)
+            )
+            // Subtle bottom-left edge luminescence
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        JarvisCyan.copy(alpha = 0.08f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.12f, h * 0.88f),
+                    radius = max(w, h) * 0.45f
+                ),
+                radius = max(w, h) * 0.45f,
+                center = Offset(w * 0.12f, h * 0.88f)
+            )
+        }
+        content()
+    }
+}
+
+@Composable
 fun JarvisPanelCard(
     modifier: Modifier = Modifier,
     borderColor: Color = PanelBorder,
+    contentPadding: PaddingValues = PaddingValues(14.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val shape = RoundedCornerShape(14.dp)
     Surface(
         modifier = modifier,
-        color = SlateCard,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, borderColor.copy(alpha = 0.75f)),
-        tonalElevation = 2.dp
+        color = Color.Transparent,
+        shape = shape,
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.linearGradient(
+                listOf(
+                    borderColor.copy(alpha = 0.88f),
+                    borderColor.copy(alpha = 0.35f),
+                    CyanBorderGlow.copy(alpha = 0.45f)
+                )
+            )
+        ),
+        tonalElevation = 0.dp
     ) {
         Column(
             modifier = Modifier
                 .background(
                     Brush.verticalGradient(
-                        listOf(SlateCard, CharcoalSurface.copy(alpha = 0.95f))
+                        listOf(
+                            GlassTopSurface.copy(alpha = 0.88f),
+                            GlassBottomSurface.copy(alpha = 0.96f)
+                        )
                     )
                 )
-                .padding(14.dp),
+                .padding(contentPadding),
             content = content
+        )
+    }
+}
+
+@Composable
+fun GlassKpiMetricCard(
+    title: String,
+    value: String,
+    subText: String,
+    icon: ImageVector,
+    accent: Color,
+    subTextColor: Color = TextSecondary,
+    modifier: Modifier = Modifier
+) {
+    JarvisPanelCard(
+        modifier = modifier,
+        borderColor = accent.copy(alpha = 0.48f),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        Brush.radialGradient(
+                            listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.08f))
+                        )
+                    )
+                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    ),
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = subTextColor,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun Mt5OrbitalStatusVisual(
+    label: String,
+    allOnline: Boolean,
+    hasFault: Boolean,
+    isConnectingOrPartial: Boolean,
+    size: Dp = 94.dp,
+    modifier: Modifier = Modifier
+) {
+    val transition = rememberInfiniteTransition(label = "mt5_orbital")
+    val sweepStart by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "orbital_sweep"
+    )
+    val ringAccent = when {
+        hasFault -> LossCrimson
+        allOnline -> JarvisCyan
+        isConnectingOrPartial -> GoldAmber
+        else -> TextMuted
+    }
+    val badgeColor = when {
+        hasFault -> LossCrimson
+        allOnline -> ProfitBright
+        isConnectingOrPartial -> GoldAmber
+        else -> TextMuted
+    }
+
+    Box(
+        modifier = modifier.size(size),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val r = min(this.size.width, this.size.height) / 2f
+            val center = Offset(this.size.width / 2f, this.size.height / 2f)
+
+            // Outer ambient glow
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(ringAccent.copy(alpha = 0.28f), Color.Transparent),
+                    center = center,
+                    radius = r
+                ),
+                radius = r,
+                center = center
+            )
+
+            // Outer hairline ring
+            drawCircle(
+                color = ringAccent.copy(alpha = 0.25f),
+                radius = r * 0.86f,
+                center = center,
+                style = Stroke(width = 1.4f)
+            )
+
+            // Rotating telemetry arc
+            drawArc(
+                brush = Brush.sweepGradient(
+                    listOf(Color.Transparent, ringAccent, ElectricBlue, Color.Transparent),
+                    center = center
+                ),
+                startAngle = sweepStart,
+                sweepAngle = 210f,
+                useCenter = false,
+                topLeft = Offset(center.x - r * 0.72f, center.y - r * 0.72f),
+                size = Size(r * 1.44f, r * 1.44f),
+                style = Stroke(width = 4.2f, cap = StrokeCap.Round)
+            )
+
+            // Inner glowing disc
+            drawCircle(
+                color = ObsidianBg.copy(alpha = 0.92f),
+                radius = r * 0.58f,
+                center = center
+            )
+            drawCircle(
+                color = ringAccent.copy(alpha = 0.6f),
+                radius = r * 0.58f,
+                center = center,
+                style = Stroke(width = 1.6f)
+            )
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+            Box(
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(badgeColor)
+            )
+        }
+    }
+}
+
+@Composable
+fun MiniSparklineCanvas(
+    values: List<Double>,
+    lineColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (values.size < 2) {
+            val midY = h * 0.65f
+            drawLine(
+                color = lineColor.copy(alpha = 0.45f),
+                start = Offset(0f, midY),
+                end = Offset(w, midY),
+                strokeWidth = 2f,
+                cap = StrokeCap.Round
+            )
+            return@Canvas
+        }
+        val mn = values.min()
+        val mx = values.max()
+        val span = (mx - mn).takeIf { it > 1e-6 } ?: 1.0
+        val stepX = w / (values.size - 1)
+        val linePath = Path()
+        val fillPath = Path()
+        values.forEachIndexed { idx, v ->
+            val norm = ((v - mn) / span).toFloat().coerceIn(0f, 1f)
+            val x = idx * stepX
+            val y = h - (norm * h * 0.78f + h * 0.11f)
+            if (idx == 0) {
+                linePath.moveTo(x, y)
+                fillPath.moveTo(x, h)
+                fillPath.lineTo(x, y)
+            } else {
+                linePath.lineTo(x, y)
+                fillPath.lineTo(x, y)
+            }
+            if (idx == values.lastIndex) {
+                fillPath.lineTo(x, h)
+                fillPath.close()
+            }
+        }
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                listOf(lineColor.copy(alpha = 0.32f), Color.Transparent)
+            )
+        )
+        drawPath(
+            path = linePath,
+            color = lineColor,
+            style = Stroke(width = 2.4f, cap = StrokeCap.Round)
         )
     }
 }
@@ -262,7 +562,7 @@ fun AnimatedEngineWaveform(
             .fillMaxWidth()
             .height(28.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(ObsidianBg.copy(alpha = 0.6f))
+            .background(ObsidianBg.copy(alpha = 0.65f))
     ) {
         val barCount = 34
         val step = size.width / barCount
@@ -346,203 +646,25 @@ fun BasketProgressionChain(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CandlestickChartCard(
     symbol: String,
     chartSeries: ChartSeries,
     latestBid: Double?,
     onSelectTimeframe: (Timeframe) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    feedBadgeText: String = if (latestBid != null) "Real-Time" else "Feed Idle",
+    feedBadgeColor: Color = if (latestBid != null) ProfitEmerald else TextMuted
 ) {
-    JarvisPanelCard(modifier = modifier, borderColor = PanelBorder) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Column {
-                Text(
-                    text = "$symbol — ${chartSeries.timeframe.label}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LegendDot("EMA 9", JarvisCyan)
-                    LegendDot("EMA 21", GoldAmber)
-                    LegendDot("EMA 50", ElectricBlue)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Timeframe.entries.forEach { tf ->
-                    val selected = chartSeries.timeframe == tf
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) JarvisCyan.copy(alpha = 0.2f) else ObsidianBg)
-                            .border(
-                                1.dp,
-                                if (selected) JarvisCyan else PanelBorder,
-                                RoundedCornerShape(8.dp)
-                            )
-                            .clickable { onSelectTimeframe(tf) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                            .testTag("tf_${tf.label.lowercase()}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = tf.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) JarvisCyan else TextSecondary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        if (chartSeries.candles.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(210.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Waiting for candle feed...", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-            }
-        } else {
-            val bounds = remember(chartSeries.candles) {
-                val minLow = chartSeries.candles.minOf { it.low }
-                val maxHigh = chartSeries.candles.maxOf { it.high }
-                val range = (maxHigh - minLow).coerceAtLeast(0.5)
-                val padLow = minLow - range * 0.08
-                val padHigh = maxHigh + range * 0.08
-                val totalSpan = (padHigh - padLow).coerceAtLeast(0.5)
-                Triple(minLow, maxHigh, padLow to totalSpan)
-            }
-            val minLow = bounds.first
-            val maxHigh = bounds.second
-            val padLow = bounds.third.first
-            val totalSpan = bounds.third.second
-            val gridEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f) }
-            val priceEffect = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 5f), 0f) }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(215.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(ObsidianBg)
-                    .border(1.dp, PanelBorder.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                    .padding(8.dp)
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = size.width
-                    val h = size.height
-                    val candles = chartSeries.candles
-                    val stepX = w / max(1, candles.size)
-                    val bodyW = (stepX * 0.62f).coerceIn(3f, 16f)
-
-                    fun yFor(price: Double): Float {
-                        val norm = ((price - padLow) / totalSpan).toFloat().coerceIn(0f, 1f)
-                        return h - (norm * h)
-                    }
-
-                    // Horizontal dashed grid
-                    for (g in 1..3) {
-                        val gy = h * (g / 4f)
-                        drawLine(
-                            color = PanelBorder.copy(alpha = 0.45f),
-                            start = Offset(0f, gy),
-                            end = Offset(w, gy),
-                            strokeWidth = 1f,
-                            pathEffect = gridEffect
-                        )
-                    }
-
-                    // Candlesticks
-                    candles.forEachIndexed { idx, c ->
-                        val cx = idx * stepX + stepX / 2f
-                        val bullish = c.close >= c.open
-                        val color = if (bullish) ProfitEmerald else LossCrimson
-                        drawLine(
-                            color = color,
-                            start = Offset(cx, yFor(c.high)),
-                            end = Offset(cx, yFor(c.low)),
-                            strokeWidth = 1.6f
-                        )
-                        val topY = yFor(max(c.open, c.close))
-                        val botY = yFor(min(c.open, c.close))
-                        drawRect(
-                            color = color,
-                            topLeft = Offset(cx - bodyW / 2f, topY),
-                            size = Size(bodyW, max(2f, botY - topY))
-                        )
-                    }
-
-                    // EMA overlays
-                    fun drawEma(values: List<Double>, color: Color) {
-                        if (values.size < 2) return
-                        val path = Path()
-                        values.forEachIndexed { idx, v ->
-                            val x = idx * stepX + stepX / 2f
-                            val y = yFor(v)
-                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        }
-                        drawPath(path, color = color, style = Stroke(width = 2.2f))
-                    }
-
-                    drawEma(chartSeries.ema50, ElectricBlue)
-                    drawEma(chartSeries.ema21, GoldAmber)
-                    drawEma(chartSeries.ema9, JarvisCyan)
-
-                    // Current price horizontal line
-                    latestBid?.let { bid ->
-                        val py = yFor(bid)
-                        drawLine(
-                            color = JarvisCyan.copy(alpha = 0.8f),
-                            start = Offset(0f, py),
-                            end = Offset(w, py),
-                            strokeWidth = 1.4f,
-                            pathEffect = priceEffect
-                        )
-                    }
-                }
-
-                // Price labels overlay (high, current, low)
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(4.dp),
-                    horizontalAlignment = Alignment.End
-                ) {
-                    Text(
-                        text = "%.2f".format(maxHigh),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted
-                    )
-                    latestBid?.let {
-                        Spacer(Modifier.height(4.dp))
-                        StatusPill(text = "%.2f".format(it), color = JarvisCyan)
-                    }
-                }
-                Text(
-                    text = "%.2f".format(minLow),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                )
-            }
-        }
-    }
+    InteractiveXauUsdChartCard(
+        symbol = symbol,
+        chartSeries = chartSeries,
+        latestBid = latestBid,
+        onSelectTimeframe = onSelectTimeframe,
+        modifier = modifier,
+        feedBadgeText = feedBadgeText,
+        feedBadgeColor = feedBadgeColor
+    )
 }
 
 @Composable
@@ -570,7 +692,7 @@ fun EquityCurveCanvas(
             .height(150.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(ObsidianBg)
-            .border(1.dp, PanelBorder.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+            .border(1.dp, PanelBorder.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
             .padding(10.dp)
     ) {
         if (points.size < 2) {
@@ -631,7 +753,7 @@ fun EquityCurveCanvas(
                 drawPath(
                     path = fillPath,
                     brush = Brush.verticalGradient(
-                        listOf(strokeColor.copy(alpha = 0.28f), Color.Transparent)
+                        listOf(strokeColor.copy(alpha = 0.30f), Color.Transparent)
                     )
                 )
                 drawPath(

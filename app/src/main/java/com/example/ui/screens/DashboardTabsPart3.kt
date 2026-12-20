@@ -36,6 +36,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -56,18 +58,22 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.model.AccountProfile
+import com.example.core.model.AlertFeedbackSettings
 import com.example.core.model.ConnectionMode
 import com.example.core.model.LogCategory
 import com.example.core.model.LogLevel
 import com.example.core.model.RiskConfig
 import com.example.core.model.TradingEnvironment
 import com.example.engine.CurrencyConverter
+import com.example.engine.TradingCoordinator.TrailingRatchetMode
 import com.example.ui.JarvisUiState
 import com.example.ui.components.GateBadgeRow
 import com.example.ui.components.JarvisPanelCard
 import com.example.ui.components.KeyValueRow
 import com.example.ui.components.PanelHeader
+import com.example.ui.components.RiskProtectionGaugeRow
 import com.example.ui.components.StatusPill
+import com.example.ui.components.TrailingFloorInteractiveControlsCard
 import com.example.ui.theme.DeepBlueTint
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.GoldAmber
@@ -89,7 +95,8 @@ fun RiskManagementTab(
     uiState: JarvisUiState,
     onSaveRiskConfig: (RiskConfig) -> Unit,
     onEmergencyCloseAll: () -> Unit,
-    onClearFault: () -> Unit
+    onClearFault: () -> Unit,
+    onRatchetFloor: (TrailingRatchetMode) -> Unit = {}
 ) {
     val cfg = uiState.riskConfig
     val account = uiState.runtime.accountRuntime
@@ -113,14 +120,61 @@ fun RiskManagementTab(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(12.dp),
+            .padding(12.dp)
+            .testTag("risk_management_lazy_list"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            val floating = uiState.activeBasket?.netPnl ?: uiState.runtime.synchronizedPositions.sumOf { it.netPnl }
+            val openLots = uiState.activeBasket?.aggregateLots ?: uiState.runtime.synchronizedPositions.sumOf { it.lotSize }
+            JarvisPanelCard(borderColor = if (uiState.runtime.activeFaultMessage != null) LossCrimson else JarvisCyan.copy(alpha = 0.55f)) {
+                PanelHeader(
+                    title = "Real-Time Risk Protection Gauges",
+                    accent = if (uiState.runtime.activeFaultMessage != null) LossCrimson else JarvisCyan,
+                    trailing = {
+                        StatusPill(
+                            text = if (uiState.runtime.activeFaultMessage != null) "FAULT HALT" else "ACTIVE",
+                            color = if (uiState.runtime.activeFaultMessage != null) LossCrimson else ProfitEmerald
+                        )
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+                RiskProtectionGaugeRow(
+                    liveFloatingPnl = floating,
+                    dailyRealizedPnl = uiState.dailyRealizedPnl,
+                    openLots = openLots,
+                    marginLevelPct = account?.marginLevelPct ?: 0.0,
+                    riskConfig = cfg,
+                    currency = currency
+                )
+            }
+        }
+        item {
+            val floating = uiState.activeBasket?.netPnl ?: uiState.runtime.synchronizedPositions.sumOf { it.netPnl }
+            TrailingFloorInteractiveControlsCard(
+                riskConfig = cfg,
+                basket = uiState.activeBasket,
+                liveFloatingPnl = floating,
+                currency = currency,
+                onApplyRiskConfig = onSaveRiskConfig,
+                onRatchetFloor = onRatchetFloor
+            )
+        }
         item {
             JarvisPanelCard(borderColor = if (uiState.runtime.activeFaultMessage != null) LossCrimson else ProfitEmerald.copy(alpha = 0.6f)) {
                 PanelHeader(title = "Risk Engine Live Telemetry")
                 Spacer(Modifier.height(8.dp))
+                val floating = uiState.activeBasket?.netPnl ?: uiState.runtime.synchronizedPositions.sumOf { it.netPnl }
                 KeyValueRow("Account Equity", account?.let { "%.2f $currency".format(it.equity) } ?: "-")
+                KeyValueRow(
+                    "Live Floating P/L",
+                    "${"%+.2f".format(floating)} $currency",
+                    when {
+                        floating > 0.0 -> ProfitEmerald
+                        floating < 0.0 -> LossCrimson
+                        else -> TextSecondary
+                    }
+                )
                 KeyValueRow("Free Margin", account?.let { "%.2f $currency".format(it.freeMargin) } ?: "-")
                 KeyValueRow("Margin Level", account?.let { "${"%.1f".format(it.marginLevelPct)}% (min ${cfg.minMarginLevelPct}%)" } ?: "-")
                 KeyValueRow("Daily Realized P/L", "${"%+.2f".format(uiState.dailyRealizedPnl)} / -${cfg.dailyLossLimit} ${cfg.riskReferenceCurrency}")
@@ -306,10 +360,14 @@ fun SettingsTab(
     ) -> Unit,
     onUpdateDisplayCurrency: (TradingEnvironment, String) -> Unit,
     onVerifyProfile: (TradingEnvironment) -> Unit,
+    onTestBridgeHealth: () -> Unit = {},
+    onOpenMt5ServerScreen: () -> Unit = {},
     onEnableAutoExecution: (TradingEnvironment) -> Unit,
     onDisarmDemo: () -> Unit,
     onDisarmLive: () -> Unit,
-    onEmergencyCloseAll: () -> Unit
+    onEmergencyCloseAll: () -> Unit,
+    onUpdateAlertSettings: (AlertFeedbackSettings) -> Unit,
+    onOpenAlertSettings: () -> Unit
 ) {
     var expandedCredentialEditor by remember { mutableStateOf<TradingEnvironment?>(null) }
     val activeProfile = uiState.profiles[uiState.runtime.activeEnvironment]
@@ -361,29 +419,80 @@ fun SettingsTab(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Real Broker Execution: Connect any MT5 Demo or Live broker account via MT5 BRIDGE. Simulation mode runs local XAUUSD Demo execution for offline verification.",
+                    text = "Gateway Mode: Use MT5 BRIDGE for real broker accounts (LIVE trading requires MT5 BRIDGE). Use SIMULATION for a live-ticking DEMO XAUUSD session with realistic spreads, candles, P/L, trailing floors, and risk gates.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ConnectionMode.entries.forEach { mode ->
-                        val active = uiState.runtime.connectionMode == mode
-                        OutlinedButton(
-                            onClick = { onSetConnectionMode(mode) },
-                            border = BorderStroke(1.dp, if (active) JarvisCyan else PanelBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (active) DeepBlueTint else ObsidianBg
-                            ),
-                            modifier = Modifier.weight(1f).testTag("mode_${mode.name.lowercase()}")
-                        ) {
-                            Text(
-                                text = if (mode == ConnectionMode.SIMULATION) "SIMULATION" else "MT5 BRIDGE",
-                                color = if (active) JarvisCyan else TextSecondary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val isBridge = uiState.runtime.connectionMode == ConnectionMode.MT5_BRIDGE
+                    val isSim = uiState.runtime.connectionMode == ConnectionMode.SIMULATION
+                    OutlinedButton(
+                        onClick = { onSetConnectionMode(ConnectionMode.MT5_BRIDGE) },
+                        border = BorderStroke(1.dp, if (isBridge) JarvisCyan else PanelBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (isBridge) DeepBlueTint else ObsidianBg
+                        ),
+                        modifier = Modifier.weight(1f).testTag("mode_mt5_bridge")
+                    ) {
+                        Text(
+                            text = "MT5 BRIDGE",
+                            color = if (isBridge) JarvisCyan else TextSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
+                    OutlinedButton(
+                        onClick = { onSetConnectionMode(ConnectionMode.SIMULATION) },
+                        border = BorderStroke(1.dp, if (isSim) GoldAmber else PanelBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (isSim) GoldAmber.copy(alpha = 0.16f) else ObsidianBg
+                        ),
+                        modifier = Modifier.weight(1f).testTag("mode_simulation")
+                    ) {
+                        Text(
+                            text = "SIMULATION",
+                            color = if (isSim) GoldAmber else TextSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                uiState.runtime.bridgeHealth?.let { bh ->
+                    KeyValueRow(
+                        "Bridge /health",
+                        if (bh.reachable) "OK (MT5 init=${bh.mt5Initialized}, conn=${bh.mt5Connected}, mode=${bh.mode ?: "STANDARD"})" else "UNREACHABLE (${bh.errorMessage ?: bh.status})",
+                        if (bh.reachable && bh.mt5Connected) ProfitEmerald else GoldAmber
+                    )
+                }
+                uiState.runtime.bridgeExecutionStatus?.let { bes ->
+                    KeyValueRow(
+                        "Bridge Armed Status",
+                        if (bes.armed) "ARMED (${bes.environment ?: "?"} ${bes.login ?: ""})" else "DISARMED (${bes.mode ?: ""})",
+                        if (bes.armed) ProfitEmerald else GoldAmber
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onTestBridgeHealth,
+                    border = BorderStroke(1.dp, JarvisCyan),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("test_bridge_health_button")
+                ) {
+                    Text("Test Bridge /health (${com.example.gateway.DEFAULT_TAILSCALE_BRIDGE_URL})", color = JarvisCyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onOpenMt5ServerScreen,
+                    border = BorderStroke(1.dp, ElectricBlue),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_mt5_server_screen_button")
+                ) {
+                    Text("Open MT5 Server Host, Port & Socket Auth Screen", color = ElectricBlue, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.height(10.dp))
                 Button(
@@ -391,11 +500,12 @@ fun SettingsTab(
                     colors = ButtonDefaults.buttonColors(containerColor = LossCrimson, contentColor = TextPrimary),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("settings_emergency_close_all_button")
+                        .minimumInteractiveComponentSize()
+                        .testTag("panic_kill_switch_button")
                 ) {
-                    Icon(Icons.Filled.Dangerous, contentDescription = "Emergency close all", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Filled.Dangerous, contentDescription = "Panic kill switch", modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("EMERGENCY CLOSE ALL", fontWeight = FontWeight.Bold)
+                    Text("KILL SWITCH — EMERGENCY CLOSE ALL", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -462,6 +572,49 @@ fun SettingsTab(
                 verifyButtonTestTag = "verify_live_button",
                 editToggleTestTag = "edit_live_credentials_button"
             )
+        }
+
+        // Audio Alerts & Haptic Feedback Quick Summary Card
+        item {
+            val a = uiState.alertSettings
+            JarvisPanelCard(modifier = Modifier.testTag("settings_alerts_summary_card")) {
+                PanelHeader(title = "Audio Alerts & Haptic Feedback", accent = GoldAmber)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Audio Tone Alerts (Vol ${a.alertVolumePct}%)", style = MaterialTheme.typography.bodySmall, color = TextPrimary, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = a.audioAlertsEnabled,
+                        onCheckedChange = { onUpdateAlertSettings(a.copy(audioAlertsEnabled = it)) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = GoldAmber)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Haptic Vibration Feedback (${a.hapticIntensityPct}%)", style = MaterialTheme.typography.bodySmall, color = TextPrimary, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = a.hapticFeedbackEnabled,
+                        onCheckedChange = { onUpdateAlertSettings(a.copy(hapticFeedbackEnabled = it)) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = JarvisCyan)
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onOpenAlertSettings,
+                    border = BorderStroke(1.dp, GoldAmber),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_alerts_tab_button")
+                ) {
+                    Text("Customize Event Tones, Vibration Patterns & Test", color = GoldAmber, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
 
         // Display Currency & FX Source Card
@@ -591,7 +744,17 @@ private fun IndependentAccountProfileCard(
         KeyValueRow("Account Currency", acctCurrency, JarvisCyan)
         KeyValueRow(
             "Balance / Equity",
-            if (runtime != null) "${"%.2f".format(runtime.balance)} / ${"%.2f".format(runtime.equity)} $acctCurrency" else "Not Connected"
+            if (runtime != null) "${"%.2f".format(runtime.balance)} / ${"%.2f".format(runtime.equity)} $acctCurrency" else "0.00 / 0.00 $acctCurrency"
+        )
+        val rtFloating = runtime?.let { it.equity - it.balance } ?: 0.0
+        KeyValueRow(
+            "Account Floating P/L",
+            "${"%+.2f".format(rtFloating)} $acctCurrency",
+            when {
+                rtFloating > 0.0 -> ProfitEmerald
+                rtFloating < 0.0 -> LossCrimson
+                else -> TextSecondary
+            }
         )
         KeyValueRow(
             "Execution Authorization",

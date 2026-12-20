@@ -21,9 +21,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AppStateEntity::class,
         DailyReportEntity::class,
         VoiceSettingsEntity::class,
-        VoiceEventEntity::class
+        VoiceEventEntity::class,
+        AlertFeedbackSettingsEntity::class,
+        AlertDispatchEntity::class,
+        ExecutionAttemptEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -115,6 +118,81 @@ abstract class JarvisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS alert_feedback_settings (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        audioAlertsEnabled INTEGER NOT NULL,
+                        hapticFeedbackEnabled INTEGER NOT NULL,
+                        respectSystemSilentMode INTEGER NOT NULL,
+                        overrideSilentForCritical INTEGER NOT NULL,
+                        alertVolumePct INTEGER NOT NULL,
+                        hapticIntensityPct INTEGER NOT NULL,
+                        alertTakeProfitHit INTEGER NOT NULL,
+                        takeProfitTone TEXT NOT NULL,
+                        takeProfitHaptic TEXT NOT NULL,
+                        alertMarginWarning INTEGER NOT NULL,
+                        marginWarningTone TEXT NOT NULL,
+                        marginWarningHaptic TEXT NOT NULL,
+                        alertEmergencyDisarm INTEGER NOT NULL,
+                        emergencyDisarmTone TEXT NOT NULL,
+                        emergencyDisarmHaptic TEXT NOT NULL,
+                        alertTrailingAndExecution INTEGER NOT NULL,
+                        executionTone TEXT NOT NULL,
+                        executionHaptic TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS alert_dispatch_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        timestampMs INTEGER NOT NULL,
+                        eventKind TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        audioPlayed INTEGER NOT NULL,
+                        hapticTriggered INTEGER NOT NULL,
+                        tonePreset TEXT NOT NULL,
+                        hapticPreset TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE app_state ADD COLUMN autoExecutionEnabled INTEGER NOT NULL DEFAULT 1"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS execution_attempts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        timestampMs INTEGER NOT NULL,
+                        signalId TEXT NOT NULL,
+                        basketId TEXT NOT NULL,
+                        environment TEXT NOT NULL,
+                        symbol TEXT NOT NULL,
+                        direction TEXT NOT NULL,
+                        requestedCount INTEGER NOT NULL,
+                        openedCount INTEGER NOT NULL,
+                        lotPerPosition REAL NOT NULL,
+                        maxSlippagePoints INTEGER NOT NULL,
+                        endpoint TEXT NOT NULL,
+                        httpStatus INTEGER,
+                        lifecycleState TEXT NOT NULL,
+                        bridgeResponseSummary TEXT NOT NULL,
+                        errorCategory TEXT,
+                        errorReason TEXT
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: JarvisDatabase? = null
 
@@ -125,7 +203,7 @@ abstract class JarvisDatabase : RoomDatabase() {
                     JarvisDatabase::class.java,
                     "jarvis_trading.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

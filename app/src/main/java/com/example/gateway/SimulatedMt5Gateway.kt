@@ -33,7 +33,8 @@ class SimulatedMt5Gateway(
     private var currentBid: Double = initialPrice
     private var dayOpenPrice: Double = initialPrice - 12.48
     private var currentSpreadPoints: Int = 14
-    private var balance: Double = 5000.00 // 5,000 USC ($50 Cent account)
+    private var balance: Double = 5000.00 // 5,000 USC ($50 Cent account) by default
+    private var activeCurrency: String = "USC"
     private var nextTicket: Long = 1004200L
     private var tickStepIndex: Long = 0L
 
@@ -41,7 +42,7 @@ class SimulatedMt5Gateway(
         resolvedSymbol = "XAUUSD.c",
         digits = 2,
         point = 0.01,
-        contractSize = 10.0, // HFM Cent XAUUSD: 1 lot = 10 oz -> 0.01 lot = 0.10 oz -> $1 move = 10 USC
+        contractSize = 10.0, // HFM Cent XAUUSD: 1 lot = 10 oz -> 0.01 lot = 0.10 oz -> $1 move = 10 USC (or $1.00 USD on standard scaling)
         tickValue = 0.10,
         tickSize = 0.01,
         volumeMin = 0.01,
@@ -64,6 +65,8 @@ class SimulatedMt5Gateway(
     var simulatedTradeAllowed: Boolean = true
     var simulatedForceExecutionFailure: Boolean = false
     var simulatedTrendBias: Double = 0.14 // gentle bullish drift initially
+    var simulatedSpreadSpike: Boolean = false
+    private var lastAutoRegimeShiftStep: Long = 0L
 
     init {
         seedInitialCandles()
@@ -171,7 +174,11 @@ class SimulatedMt5Gateway(
         }
         val prevBid = currentBid
         currentBid = round2((currentBid + drift).coerceIn(2200.0, 3800.0))
-        currentSpreadPoints = simulatedSpreadOverride ?: (11 + random.nextInt(0, 9))
+        currentSpreadPoints = simulatedSpreadOverride ?: if (simulatedSpreadSpike) {
+            58 + random.nextInt(0, 22)
+        } else {
+            11 + random.nextInt(0, 11)
+        }
 
         if (emitNewClosedCandle) {
             val nowSec = System.currentTimeMillis() / 1000L
@@ -196,6 +203,14 @@ class SimulatedMt5Gateway(
                 m1Candles.removeAt(0)
             }
             rebuildHigherTimeframes()
+        } else if (m1Candles.isNotEmpty()) {
+            val last = m1Candles.last()
+            m1Candles[m1Candles.lastIndex] = last.copy(
+                close = currentBid,
+                high = max(last.high, currentBid),
+                low = min(last.low, currentBid),
+                volume = last.volume + random.nextLong(12, 48)
+            )
         }
         repriceOpenPositions()
     }
@@ -207,8 +222,32 @@ class SimulatedMt5Gateway(
         stepMarket(deltaBid = priceDelta, emitNewClosedCandle = true)
     }
 
+    fun resetSession(currency: String = activeCurrency) {
+        openPositions.clear()
+        pendingOrders.clear()
+        simulatedArmed = false
+        simulatedSpreadSpike = false
+        simulatedSpreadOverride = null
+        simulatedTrendBias = 0.14
+        activeCurrency = currency.uppercase()
+        balance = if (activeCurrency == "USC") 5000.00 else 500.00
+        tickStepIndex = 0L
+        lastAutoRegimeShiftStep = 0L
+        m1Candles.clear()
+        currentBid = 2943.27
+        dayOpenPrice = currentBid - 12.48
+        seedInitialCandles()
+    }
+
+    private fun pnlCurrencyMultiplier(): Double =
+        if (activeCurrency.equals("USC", ignoreCase = true)) 100.0 else 1.0
+
+    private fun commissionPerLot(): Double =
+        if (activeCurrency.equals("USC", ignoreCase = true)) 15.0 else 0.70
+
     private fun repriceOpenPositions() {
         val ask = currentAsk()
+        val mult = pnlCurrencyMultiplier()
         val updated = openPositions.map { pos ->
             val mark = if (pos.direction == TradeDirection.BUY) currentBid else ask
             val diff = if (pos.direction == TradeDirection.BUY) {
@@ -216,18 +255,88 @@ class SimulatedMt5Gateway(
             } else {
                 pos.openPrice - mark
             }
-            // In USC (HFM Cent): 0.01 lot = 1 oz; $1.00 move = 100.0 USC
-            val floatingUsc = round2(diff * pos.lotSize * symbolSpec.contractSize * 100.0)
+            val floating = round2(diff * pos.lotSize * symbolSpec.contractSize * mult)
             pos.copy(
                 currentPrice = mark,
-                floatingProfit = floatingUsc
+                floatingProfit = floating
             )
         }
         openPositions.clear()
         openPositions.addAll(updated)
     }
 
+    private var simulatedArmed: Boolean = false
+    private var simulatedArmedLogin: Long? = null
+    private var simulatedArmedServer: String? = null
+
     private fun currentAsk(): Double = round2(currentBid + currentSpreadPoints * symbolSpec.point)
+
+    override suspend fun checkHealth(): Result<BridgeHealthInfo> {
+        return Result.success(
+            BridgeHealthInfo(
+                reachable = true,
+                status = "ok",
+                service = "jarvis-sim-gateway",
+                port = 0,
+                mt5Initialized = true,
+                mt5Connected = true,
+                executionArmed = simulatedArmed,
+                mode = "DEMO_ONLY"
+            )
+        )
+    }
+
+    override suspend fun fetchBridgeStatus(): Result<BridgeHealthInfo> = checkHealth()
+
+    override suspend fun armExecution(
+        environment: TradingEnvironment,
+        login: Long,
+        server: String
+    ): Result<BridgeExecutionStatus> {
+        if (environment == TradingEnvironment.LIVE) {
+            return Result.failure(IllegalStateException("Simulation gateway is DEMO_ONLY"))
+        }
+        simulatedArmed = true
+        simulatedArmedLogin = login
+        simulatedArmedServer = server
+        return Result.success(
+            BridgeExecutionStatus(
+                armed = true,
+                environment = environment.name,
+                mode = "DEMO_ONLY",
+                login = login,
+                server = server,
+                message = "Simulated execution armed"
+            )
+        )
+    }
+
+    override suspend fun disarmExecution(): Result<BridgeExecutionStatus> {
+        simulatedArmed = false
+        return Result.success(
+            BridgeExecutionStatus(
+                armed = false,
+                environment = TradingEnvironment.DEMO.name,
+                mode = "DEMO_ONLY",
+                login = simulatedArmedLogin,
+                server = simulatedArmedServer,
+                message = "Simulated execution disarmed"
+            )
+        )
+    }
+
+    override suspend fun fetchExecutionStatus(): Result<BridgeExecutionStatus> {
+        return Result.success(
+            BridgeExecutionStatus(
+                armed = simulatedArmed,
+                environment = TradingEnvironment.DEMO.name,
+                mode = "DEMO_ONLY",
+                login = simulatedArmedLogin,
+                server = simulatedArmedServer,
+                message = if (simulatedArmed) "ARMED" else "DISARMED"
+            )
+        )
+    }
 
     override suspend fun connectAndVerify(
         profile: AccountProfile,
@@ -239,8 +348,14 @@ class SimulatedMt5Gateway(
                 IllegalStateException("Simulation gateway cannot verify LIVE real-money accounts. Switch to MT5 Bridge mode.")
             )
         }
+        val resolvedCurrency = (simulatedCurrencyOverride ?: profile.currency.ifBlank { "USC" }).uppercase()
+        if (resolvedCurrency != activeCurrency && openPositions.isEmpty()) {
+            activeCurrency = resolvedCurrency
+            balance = if (activeCurrency == "USC") 5000.00 else 500.00
+        }
         val equity = round2(balance + openPositions.sumOf { it.netPnl })
-        val usedMargin = round2(openPositions.sumOf { it.lotSize } * 290.0)
+        val marginPerLot = if (activeCurrency == "USC") 290.0 else 58.0
+        val usedMargin = round2(openPositions.sumOf { it.lotSize } * marginPerLot)
         val freeMargin = round2(equity - usedMargin)
         val marginLevel = if (usedMargin <= 0.0) 999.9 else round2((equity / usedMargin) * 100.0)
 
@@ -250,7 +365,7 @@ class SimulatedMt5Gateway(
                 broker = profile.broker.ifBlank { "Demo MT5 Broker (Sim)" },
                 server = profile.server.ifBlank { "Demo-Server-01" },
                 isRealAccount = false,
-                currency = simulatedCurrencyOverride ?: profile.currency.ifBlank { "USC" },
+                currency = resolvedCurrency,
                 balance = balance,
                 equity = equity,
                 margin = usedMargin,
@@ -266,6 +381,9 @@ class SimulatedMt5Gateway(
             )
         )
     }
+
+    override suspend fun fetchAccountStatus(profile: AccountProfile): Result<AccountRuntimeInfo> =
+        connectAndVerify(profile, "", "")
 
     override suspend fun resolveGoldSymbol(preferredSymbol: String): Result<SymbolSpec> {
         if (!preferredSymbol.uppercase().contains("XAU") && !preferredSymbol.uppercase().contains("GOLD")) {
@@ -340,9 +458,8 @@ class SimulatedMt5Gateway(
             return Result.failure(IllegalArgumentException("Invalid symbol $symbol"))
         }
         val diff = if (direction == TradeDirection.BUY) closePrice - openPrice else openPrice - closePrice
-        // USC Cent account: 100 USC per USD
-        val profitUsc = round2(diff * volume * symbolSpec.contractSize * 100.0)
-        return Result.success(profitUsc)
+        val profit = round2(diff * volume * symbolSpec.contractSize * pnlCurrencyMultiplier())
+        return Result.success(profit)
     }
 
     override suspend fun openBasketPositions(
@@ -374,7 +491,7 @@ class SimulatedMt5Gateway(
                 currentPrice = if (direction == TradeDirection.BUY) currentBid else currentAsk(),
                 floatingProfit = 0.0,
                 swap = 0.0,
-                commission = -round2(lotPerPosition * 15.0), // -0.15 USC commission per 0.01 lot
+                commission = -round2(lotPerPosition * commissionPerLot()),
                 fee = 0.0,
                 openTimeMs = nowMs
             )

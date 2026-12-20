@@ -3,19 +3,28 @@ package com.example
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.alerts.AudioCuePlayer
+import com.example.alerts.HapticFeedbackPlayer
+import com.example.alerts.JarvisAlertDispatcher
 import com.example.core.model.AccountMarginMode
 import com.example.core.model.AccountProfile
 import com.example.core.model.AccountRuntimeInfo
 import com.example.core.model.ActiveBasket
+import com.example.core.model.AlertEventKind
+import com.example.core.model.AlertFeedbackSettings
+import com.example.core.model.AlertTonePreset
 import com.example.core.model.BasketOutcome
 import com.example.core.model.BasketStatus
 import com.example.core.model.ClosedBasket
 import com.example.core.model.ConnectionHealthState
+import com.example.core.model.ConnectionMode
 import com.example.core.model.ContinuationState
 import com.example.core.model.EngineStatus
+import com.example.core.model.HapticPatternPreset
 import com.example.core.model.MarketQuote
 import com.example.core.model.OpenPosition
 import com.example.core.model.ProgressionState
+import com.example.core.model.RiskConfig
 import com.example.core.model.SymbolSpec
 import com.example.core.model.TradeDirection
 import com.example.core.model.TradingEnvironment
@@ -32,12 +41,14 @@ import com.example.persistence.JarvisRepository
 import com.example.security.AndroidKeystoreCredentialCipher
 import com.example.voice.JarvisVoiceAssistant
 import com.example.voice.SpeechSynthesizer
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -68,6 +79,22 @@ class JarvisPersistenceAndSecurityRobolectricTest {
     @After
     fun tearDown() {
         db.close()
+    }
+
+    private suspend fun prepareOfflineSimHarness() {
+        repository.ensureDefaultsInitialized()
+        repository.setConnectionMode(ConnectionMode.SIMULATION)
+        repository.updateAccountProfile(
+            environment = TradingEnvironment.DEMO,
+            broker = "Demo MT5 Broker (Sim)",
+            server = "Demo-Server-01",
+            login = "12345678",
+            newPasswordPlaintext = "SimPass123!",
+            newApiTokenPlaintext = "",
+            bridgeUrl = "",
+            accountType = "Demo Cent Hedging",
+            currency = "USC"
+        )
     }
 
     @Test
@@ -202,10 +229,10 @@ class JarvisPersistenceAndSecurityRobolectricTest {
 
     @Test
     fun `live activation requires exact ENABLE LIVE confirmation and restart resets to DEMO DISARMED while restoring basket protection`() = runTest {
-        repository.ensureDefaultsInitialized()
+        prepareOfflineSimHarness()
         val sim = SimulatedMt5Gateway()
         val coordinator = TradingCoordinator(repository, simulatedGateway = sim)
-        coordinator.initializeOnStartup()
+        coordinator.initializeOnStartup(allowOfflineSimHarness = true)
 
         // Persisted progression & active basket floor survive restart
         repository.saveProgressionState(ProgressionState(nextBasketSize = 5, progressionWinCounter = 1))
@@ -235,7 +262,7 @@ class JarvisPersistenceAndSecurityRobolectricTest {
 
         // Simulate fresh app restart with new coordinator sharing the persisted DB
         val restartedCoordinator = TradingCoordinator(repository)
-        restartedCoordinator.initializeOnStartup()
+        restartedCoordinator.initializeOnStartup(allowOfflineSimHarness = true)
 
         val state = restartedCoordinator.state.value
         assertEquals(TradingEnvironment.DEMO, state.activeEnvironment)
@@ -256,11 +283,11 @@ class JarvisPersistenceAndSecurityRobolectricTest {
 
     @Test
     fun `autonomous coordinator executes 7-position basket, tracks trailing floor, and closes cleanly via panic kill-switch`() = runTest {
-        repository.ensureDefaultsInitialized()
+        prepareOfflineSimHarness()
         val sim = SimulatedMt5Gateway()
         sim.simulatedTrendBias = 0.14
         val coordinator = TradingCoordinator(repository, simulatedGateway = sim)
-        coordinator.initializeOnStartup()
+        coordinator.initializeOnStartup(allowOfflineSimHarness = true)
 
         val armRes = coordinator.armTradingEngine()
         assertTrue(armRes.isSuccess)
@@ -402,10 +429,158 @@ class JarvisPersistenceAndSecurityRobolectricTest {
         assertFalse(record!!.deliveredViaTts)
     }
 
+    @Test
+    fun `customizable audio alerts and haptics persist, enforce critical overrides and cooldowns, and isolate hardware failures`() = runTest {
+        repository.ensureDefaultsInitialized()
+        val custom = AlertFeedbackSettings(
+            audioAlertsEnabled = true,
+            hapticFeedbackEnabled = true,
+            respectSystemSilentMode = true,
+            overrideSilentForCritical = true,
+            alertVolumePct = 70,
+            hapticIntensityPct = 65,
+            alertTakeProfitHit = true,
+            takeProfitTone = AlertTonePreset.DOUBLE_PULSE,
+            takeProfitHaptic = HapticPatternPreset.TRIPLE_BURST,
+            alertMarginWarning = true,
+            marginWarningTone = AlertTonePreset.URGENT_SIREN,
+            marginWarningHaptic = HapticPatternPreset.CRITICAL_SOS
+        )
+        repository.saveAlertFeedbackSettings(custom)
+        val loaded = repository.getAlertFeedbackSettingsSnapshot()
+        assertEquals(70, loaded.alertVolumePct)
+        assertEquals(65, loaded.hapticIntensityPct)
+        assertTrue(loaded.overrideSilentForCritical)
+        assertEquals(AlertTonePreset.DOUBLE_PULSE, loaded.takeProfitTone)
+        assertEquals(HapticPatternPreset.TRIPLE_BURST, loaded.takeProfitHaptic)
+
+        var nowMs = 1_000_000L
+        val audioCalls = mutableListOf<Triple<AlertTonePreset, Int, Boolean>>()
+        val hapticCalls = mutableListOf<Triple<HapticPatternPreset, Int, Boolean>>()
+        var failHardware = false
+
+        val audioPlayer = object : AudioCuePlayer {
+            override fun playTone(
+                preset: AlertTonePreset,
+                volumePct: Int,
+                respectSystemSilentMode: Boolean,
+                criticalOverride: Boolean
+            ): Boolean {
+                if (failHardware) error("Audio hardware fault")
+                audioCalls.add(Triple(preset, volumePct, criticalOverride))
+                return true
+            }
+            override fun shutdown() {}
+        }
+        val hapticPlayer = object : HapticFeedbackPlayer {
+            override fun vibrate(preset: HapticPatternPreset, intensityPct: Int, isCritical: Boolean): Boolean {
+                if (failHardware) error("Vibrator hardware fault")
+                hapticCalls.add(Triple(preset, intensityPct, isCritical))
+                return true
+            }
+        }
+
+        val dispatcher = JarvisAlertDispatcher(repository, audioPlayer, hapticPlayer, nowProvider = { nowMs })
+
+        // Take-profit fires immediately with customized tone & haptic, non-critical override=false
+        val tpRecord = dispatcher.dispatch(AlertEventKind.BASKET_TAKE_PROFIT, "TP hit +320 USC")
+        assertNotNull(tpRecord)
+        assertTrue(tpRecord!!.audioPlayed)
+        assertTrue(tpRecord.hapticTriggered)
+        assertEquals(Triple(AlertTonePreset.DOUBLE_PULSE, 70, false), audioCalls.last())
+        assertEquals(Triple(HapticPatternPreset.TRIPLE_BURST, 65, false), hapticCalls.last())
+
+        // Margin warning applies criticalOverride=true and 30s cooldown deduplication
+        val marginFirst = dispatcher.dispatch(AlertEventKind.MARGIN_WARNING, "Margin dropped to 180%")
+        assertNotNull(marginFirst)
+        assertEquals(Triple(AlertTonePreset.URGENT_SIREN, 70, true), audioCalls.last())
+        assertEquals(Triple(HapticPatternPreset.CRITICAL_SOS, 65, true), hapticCalls.last())
+
+        assertNull(dispatcher.dispatch(AlertEventKind.MARGIN_WARNING, "Margin dropped to 178%"))
+        nowMs += 31_000L
+        assertNotNull(dispatcher.dispatch(AlertEventKind.MARGIN_WARNING, "Margin dropped to 175%"))
+
+        // Emergency disarm never throttled
+        assertNotNull(dispatcher.dispatch(AlertEventKind.EMERGENCY_DISARM, "Kill switch 1"))
+        assertNotNull(dispatcher.dispatch(AlertEventKind.EMERGENCY_DISARM, "Kill switch 2"))
+
+        // Hardware exceptions isolated gracefully and still logged
+        failHardware = true
+        val safeRecord = dispatcher.dispatch(AlertEventKind.EMERGENCY_DISARM, "Hardware down", bypassCooldown = true)
+        assertNotNull(safeRecord)
+        assertFalse(safeRecord!!.audioPlayed)
+        assertFalse(safeRecord.hapticTriggered)
+    }
+
+    @Test
+    fun `trading coordinator dispatches alerts for execution, margin warnings, take-profit hits, and emergency disarm`() = runTest {
+        prepareOfflineSimHarness()
+        val dispatchedKinds = mutableListOf<AlertEventKind>()
+        val audioPlayer = object : AudioCuePlayer {
+            override fun playTone(preset: AlertTonePreset, volumePct: Int, respectSystemSilentMode: Boolean, criticalOverride: Boolean) = true
+            override fun shutdown() {}
+        }
+        val hapticPlayer = object : HapticFeedbackPlayer {
+            override fun vibrate(preset: HapticPatternPreset, intensityPct: Int, isCritical: Boolean) = true
+        }
+        val dispatcher = JarvisAlertDispatcher(repository, audioPlayer, hapticPlayer)
+        val sim = SimulatedMt5Gateway()
+        sim.simulatedTrendBias = 0.16
+
+        val coordinator = TradingCoordinator(
+            repository = repository,
+            simulatedGateway = sim,
+            alertDispatcher = dispatcher
+        )
+        coordinator.initializeOnStartup(allowOfflineSimHarness = true)
+        assertTrue(coordinator.armTradingEngine().isSuccess)
+
+        // Run until a basket opens and then reaches adaptive TP or trailing close on strong trend
+        var cycles = 0
+        while (cycles < 60 && db.jarvisDao().getClosedBaskets().isEmpty()) {
+            coordinator.runAutonomousCycle(advanceSimulatedMarket = true)
+            cycles++
+        }
+        if (repository.getActiveBasketSnapshot() != null) {
+            // If trend oscillated before hitting TP, trigger emergency close as well
+            coordinator.emergencyCloseAll()
+        } else {
+            // Also verify emergency disarm trigger directly
+            coordinator.armTradingEngine()
+            coordinator.emergencyCloseAll()
+        }
+
+        // Force a margin warning threshold check in RiskConfig and run a cycle
+        val currentRisk = repository.getRiskConfigSnapshot()
+        repository.saveRiskConfig(currentRisk.copy(minFreeMargin = 5_000_000.0))
+        coordinator.runAutonomousCycle(advanceSimulatedMarket = false)
+
+        val events = db.jarvisDao().observeAlertDispatchEvents().first()
+        events.forEach { dispatchedKinds.add(AlertEventKind.valueOf(it.eventKind)) }
+
+        assertTrue("Expected EXECUTION_OPENED alert", AlertEventKind.EXECUTION_OPENED in dispatchedKinds)
+        assertTrue("Expected EMERGENCY_DISARM alert", AlertEventKind.EMERGENCY_DISARM in dispatchedKinds)
+        assertTrue("Expected MARGIN_WARNING alert", AlertEventKind.MARGIN_WARNING in dispatchedKinds)
+        if (db.jarvisDao().getClosedBaskets().any { it.outcome == BasketOutcome.WIN.name }) {
+            assertTrue("Expected BASKET_TAKE_PROFIT alert", AlertEventKind.BASKET_TAKE_PROFIT in dispatchedKinds)
+        }
+    }
+
     private class FakeGateway(val runtimeInfo: AccountRuntimeInfo) : Mt5Gateway {
         override val isSimulated: Boolean = false
+        override suspend fun checkHealth() = Result.success(
+            com.example.gateway.BridgeHealthInfo(true, "ok", "fake", 8000, true, true, false, "DEMO_ONLY")
+        )
+        override suspend fun fetchBridgeStatus() = checkHealth()
         override suspend fun connectAndVerify(profile: AccountProfile, decryptedPassword: String, decryptedApiToken: String) =
             Result.success(runtimeInfo)
+        override suspend fun fetchAccountStatus(profile: AccountProfile) = Result.success(runtimeInfo)
+        override suspend fun armExecution(environment: TradingEnvironment, login: Long, server: String) =
+            Result.success(com.example.gateway.BridgeExecutionStatus(true, environment.name, "DEMO_ONLY", login, server))
+        override suspend fun disarmExecution() =
+            Result.success(com.example.gateway.BridgeExecutionStatus(false))
+        override suspend fun fetchExecutionStatus() =
+            Result.success(com.example.gateway.BridgeExecutionStatus(false))
         override suspend fun resolveGoldSymbol(preferredSymbol: String) = Result.success(runtimeInfo.symbolSpec!!)
         override suspend fun fetchQuote(symbol: String) = Result.success(
             MarketQuote("XAUUSD", 2944.0, 2944.15, 15, 0.5, 0.02, System.currentTimeMillis())

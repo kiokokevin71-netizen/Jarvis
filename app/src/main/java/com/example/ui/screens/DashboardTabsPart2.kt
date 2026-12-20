@@ -46,6 +46,7 @@ import com.example.core.model.ClosedBasket
 import com.example.core.model.DailyReport
 import com.example.core.model.TradeDirection
 import com.example.engine.CurrencyConverter
+import com.example.engine.TradingCoordinator.TrailingRatchetMode
 import com.example.ui.JarvisUiState
 import com.example.ui.components.BasketProgressionChain
 import com.example.ui.components.EquityCurveCanvas
@@ -53,6 +54,7 @@ import com.example.ui.components.JarvisPanelCard
 import com.example.ui.components.KeyValueRow
 import com.example.ui.components.PanelHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.TrailingFloorInteractiveVisualizer
 import com.example.ui.theme.GoldAmber
 import com.example.ui.theme.JarvisCyan
 import com.example.ui.theme.LossCrimson
@@ -70,9 +72,12 @@ import java.util.Locale
 @Composable
 fun BasketManagerTab(
     uiState: JarvisUiState,
-    onEmergencyCloseAll: () -> Unit
+    onEmergencyCloseAll: () -> Unit,
+    onRatchetFloor: (TrailingRatchetMode) -> Unit = {}
 ) {
     val basket = uiState.activeBasket
+    val syncPositions = uiState.runtime.synchronizedPositions
+    val liveFloatingPnl = basket?.netPnl ?: syncPositions.sumOf { it.netPnl }
     val currency = uiState.runtime.accountRuntime?.currency ?: uiState.riskConfig.confirmedCurrency
 
     LazyColumn(
@@ -82,20 +87,34 @@ fun BasketManagerTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            JarvisPanelCard(borderColor = if (basket != null) JarvisCyan else PanelBorder) {
+            JarvisPanelCard(borderColor = if (basket != null || syncPositions.isNotEmpty()) JarvisCyan else PanelBorder) {
                 PanelHeader(
                     title = "Active Basket Lifecycle",
                     trailing = {
                         StatusPill(
-                            text = basket?.status?.label ?: "NO ACTIVE BASKET",
-                            color = if (basket != null) JarvisCyan else TextMuted
+                            text = basket?.status?.label
+                                ?: if (syncPositions.isNotEmpty()) "${syncPositions.size} SYNC POSITIONS" else "NO ACTIVE BASKET",
+                            color = if (basket != null || syncPositions.isNotEmpty()) JarvisCyan else TextMuted
                         )
                     }
                 )
                 Spacer(Modifier.height(8.dp))
+                KeyValueRow(
+                    "Live Floating P/L",
+                    "${"%+.2f".format(liveFloatingPnl)} $currency",
+                    when {
+                        liveFloatingPnl > 0.0 -> ProfitEmerald
+                        liveFloatingPnl < 0.0 -> LossCrimson
+                        else -> TextSecondary
+                    }
+                )
                 if (basket == null) {
                     Text(
-                        text = "No managed basket is currently open. When a valid Gold signal passes all risk gates, JARVIS will open ${uiState.progression.nextBasketSize} positions (${"%.2f".format(uiState.progression.nextBasketSize * uiState.riskConfig.lotPerPosition)} lots).",
+                        text = if (syncPositions.isNotEmpty()) {
+                            "Tracking ${syncPositions.size} open MT5 broker position(s) totaling ${"%.2f".format(syncPositions.sumOf { it.lotSize })} lots."
+                        } else {
+                            "No managed basket is currently open. When a valid Gold signal passes all risk gates, JARVIS will open ${uiState.progression.nextBasketSize} positions (${"%.2f".format(uiState.progression.nextBasketSize * uiState.riskConfig.lotPerPosition)} lots)."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -134,6 +153,14 @@ fun BasketManagerTab(
                     )
                     KeyValueRow("Continuation State", basket.continuationState.label)
                 }
+                Spacer(Modifier.height(10.dp))
+                TrailingFloorInteractiveVisualizer(
+                    liveFloatingPnl = liveFloatingPnl,
+                    basket = basket,
+                    riskConfig = uiState.riskConfig,
+                    currency = currency,
+                    onRatchetFloor = onRatchetFloor
+                )
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = onEmergencyCloseAll,
@@ -204,6 +231,69 @@ fun BasketManagerTab(
                         color = if (pos.netPnl >= 0) ProfitEmerald else LossCrimson,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+        }
+
+        item {
+            JarvisPanelCard {
+                PanelHeader(
+                    title = "Synchronized Broker State & Execution Trace",
+                    trailing = {
+                        StatusPill(
+                            text = "${uiState.runtime.synchronizedPositions.size} Pos / ${uiState.runtime.synchronizedPendingOrders.size} Orders",
+                            color = JarvisCyan
+                        )
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+                if (uiState.runtime.synchronizedPendingOrders.isEmpty()) {
+                    Text("Pending Orders: None on MT5 broker.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                } else {
+                    uiState.runtime.synchronizedPendingOrders.forEach { ord ->
+                        KeyValueRow(
+                            "#${ord.ticket} ${ord.symbol} ${ord.type}",
+                            "${"%.2f".format(ord.volume)} lots @ ${"%.2f".format(ord.price)}",
+                            GoldAmber
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = PanelBorder)
+                Spacer(Modifier.height(8.dp))
+                Text("Recent MT5 Execution Attempts", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                Spacer(Modifier.height(4.dp))
+                if (uiState.executionAttempts.isEmpty()) {
+                    Text("No MT5 basket open requests recorded yet.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                } else {
+                    uiState.executionAttempts.take(8).forEach { attempt ->
+                        val attemptColor = when (attempt.lifecycleState) {
+                            com.example.core.model.ExecutionLifecycleState.EXECUTED -> ProfitEmerald
+                            com.example.core.model.ExecutionLifecycleState.PARTIALLY_EXECUTED -> JarvisCyan
+                            com.example.core.model.ExecutionLifecycleState.FAILED,
+                            com.example.core.model.ExecutionLifecycleState.REJECTED -> LossCrimson
+                            else -> GoldAmber
+                        }
+                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${attempt.basketId} ${attempt.direction.name} ${attempt.openedCount}/${attempt.requestedCount}x${"%.2f".format(attempt.lotPerPosition)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                StatusPill(text = attempt.lifecycleState.name, color = attemptColor)
+                            }
+                            Text(
+                                text = attempt.errorReason ?: attempt.bridgeResponseSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (attempt.errorReason != null) LossCrimson else TextSecondary
+                            )
+                        }
+                    }
                 }
             }
         }

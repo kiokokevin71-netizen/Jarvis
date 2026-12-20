@@ -1,12 +1,16 @@
 package com.example.engine
 
+import com.example.alerts.JarvisAlertDispatcher
 import com.example.core.model.AccountExecutionAuthorization
 import com.example.core.model.AccountIdentity
 import com.example.core.model.AccountProfile
 import com.example.core.model.AccountRuntimeInfo
 import com.example.core.model.ActiveBasket
+import com.example.core.model.AlertEventKind
 import com.example.core.model.AuthorizationPreflightReport
+import com.example.core.model.BasketOutcome
 import com.example.core.model.BasketStatus
+import com.example.core.model.BridgeErrorCategory
 import com.example.core.model.Candle
 import com.example.core.model.ClosedBasket
 import com.example.core.model.ClosedTrade
@@ -15,18 +19,30 @@ import com.example.core.model.ConnectionMode
 import com.example.core.model.ContinuationState
 import com.example.core.model.DailyReport
 import com.example.core.model.EngineStatus
+import com.example.core.model.ExecutionAttemptRecord
+import com.example.core.model.ExecutionLifecycleState
 import com.example.core.model.LogCategory
 import com.example.core.model.LogLevel
 import com.example.core.model.MarketQuote
+import com.example.core.model.OpenPosition
 import com.example.core.model.OperationalState
 import com.example.core.model.ProfileTelemetry
 import com.example.core.model.RiskCheckResult
+import com.example.core.model.RiskConfig
 import com.example.core.model.SignalEvaluation
 import com.example.core.model.SubsystemHeartbeat
 import com.example.core.model.Timeframe
 import com.example.core.model.TradingEnvironment
 import com.example.core.model.VerificationReport
+import com.example.gateway.BRIDGE_DEFAULT_MAX_LOT_PER_POSITION
+import com.example.gateway.BRIDGE_MAX_SLIPPAGE_POINTS
+import com.example.gateway.BasketExecutionResult
+import com.example.gateway.BridgeExecutionStatus
+import com.example.gateway.BridgeGatewayException
+import com.example.gateway.BridgeHealthInfo
+import com.example.gateway.DEFAULT_TAILSCALE_BRIDGE_URL
 import com.example.gateway.Mt5Gateway
+import com.example.gateway.PendingOrder
 import com.example.gateway.RemoteBridgeMt5Gateway
 import com.example.gateway.SimulatedMt5Gateway
 import com.example.persistence.JarvisRepository
@@ -38,6 +54,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.round
 
 data class ChartSeries(
     val timeframe: Timeframe = Timeframe.M1,
@@ -49,16 +67,23 @@ data class ChartSeries(
 
 data class CoordinatorRuntimeState(
     val activeEnvironment: TradingEnvironment = TradingEnvironment.DEMO,
-    val connectionMode: ConnectionMode = ConnectionMode.SIMULATION,
+    val connectionMode: ConnectionMode = ConnectionMode.MT5_BRIDGE,
     val connectionHealth: ConnectionHealthState = ConnectionHealthState.DISCONNECTED,
     val operationalState: OperationalState = OperationalState.DISARMED,
     val engineStatus: EngineStatus = EngineStatus.DISARMED,
+    val autoExecutionEnabled: Boolean = true,
+    val executionLifecycleState: ExecutionLifecycleState = ExecutionLifecycleState.NONE,
+    val activeSignalForExecution: SignalEvaluation? = null,
     val isConnected: Boolean = false,
     val isAccountVerified: Boolean = false,
     val liveActivationConfirmed: Boolean = false,
     val authorizations: Map<TradingEnvironment, AccountExecutionAuthorization> = defaultAuthorizations(),
     val profileTelemetries: Map<TradingEnvironment, ProfileTelemetry> = defaultProfileTelemetries(),
     val accountRuntime: AccountRuntimeInfo? = null,
+    val bridgeHealth: BridgeHealthInfo? = null,
+    val bridgeExecutionStatus: BridgeExecutionStatus? = null,
+    val synchronizedPositions: List<OpenPosition> = emptyList(),
+    val synchronizedPendingOrders: List<PendingOrder> = emptyList(),
     val lastVerificationReport: VerificationReport? = null,
     val pendingAuthorizationPreflight: AuthorizationPreflightReport? = null,
     val latestQuote: MarketQuote? = null,
@@ -68,6 +93,7 @@ data class CoordinatorRuntimeState(
     val selectedChartTimeframe: Timeframe = Timeframe.M1,
     val chartSeries: ChartSeries = ChartSeries(),
     val lastDecisionSummary: String = "Engine initialized (DISARMED). Verify account and confirm authorization before trading.",
+    val lastExecutionDiagnostic: String? = null,
     val activeFaultMessage: String? = null,
     val currencyConfirmedForActiveSession: Boolean = true,
     val consecutiveExecutionFailures: Int = 0,
@@ -93,7 +119,7 @@ data class CoordinatorRuntimeState(
 class TradingCoordinator(
     private val repository: JarvisRepository,
     val simulatedGateway: SimulatedMt5Gateway = SimulatedMt5Gateway(),
-    val remoteBridgeGateway: RemoteBridgeMt5Gateway = RemoteBridgeMt5Gateway("http://10.0.2.2:8000", ""),
+    val remoteBridgeGateway: RemoteBridgeMt5Gateway = RemoteBridgeMt5Gateway(DEFAULT_TAILSCALE_BRIDGE_URL, ""),
     private val indicatorEngine: IndicatorEngine = IndicatorEngine(),
     private val signalEngine: SignalEngine = SignalEngine(indicatorEngine),
     private val progressionEngine: ProgressionEngine = ProgressionEngine(),
@@ -103,6 +129,7 @@ class TradingCoordinator(
     private val performanceCalculator: PerformanceCalculator = PerformanceCalculator(),
     private val dailyReportGenerator: DailyReportGenerator = DailyReportGenerator(repository),
     private val voiceAssistant: JarvisVoiceAssistant? = null,
+    private val alertDispatcher: JarvisAlertDispatcher? = null,
     private val timeProviderMs: () -> Long = { System.currentTimeMillis() },
     private val onExecutionServiceStateChange: ((Boolean, TradingEnvironment, String) -> Unit)? = null
 ) {
@@ -111,6 +138,7 @@ class TradingCoordinator(
     val state: StateFlow<CoordinatorRuntimeState> = _state.asStateFlow()
 
     private val pendingPreflights = mutableMapOf<TradingEnvironment, AuthorizationPreflightReport>()
+    private val inFlightOrSubmittedSignals = mutableSetOf<String>()
     private var basketSequenceNumber: Int = 1
 
     fun activeGateway(): Mt5Gateway = when (_state.value.connectionMode) {
@@ -129,23 +157,29 @@ class TradingCoordinator(
         }
     }
 
-    suspend fun initializeOnStartup() = cycleMutex.withLock {
-        repository.ensureDefaultsInitialized()
+    private suspend fun syncRemoteBridgeEndpoint(env: TradingEnvironment) {
+        val profile = repository.getAccountProfile(env)
+        val (_, token) = repository.getDecryptedCredentials(env)
+        val effectiveUrl = profile.bridgeUrl.ifBlank { DEFAULT_TAILSCALE_BRIDGE_URL }
+        if (token.isNotBlank() || (!remoteBridgeGateway.hasApiToken() && remoteBridgeGateway.currentBaseUrl().isBlank())) {
+            remoteBridgeGateway.updateEndpoint(effectiveUrl, token)
+        } else if (token.isNotBlank() || !remoteBridgeGateway.hasApiToken()) {
+            remoteBridgeGateway.updateEndpoint(effectiveUrl, token)
+        }
+    }
+
+    suspend fun initializeOnStartup(allowOfflineSimHarness: Boolean = false) = cycleMutex.withLock {
+        repository.ensureDefaultsInitialized(forceRealBridgeMode = !allowOfflineSimHarness)
         val now = timeProviderMs()
         pendingPreflights.clear()
+        inFlightOrSubmittedSignals.clear()
         val restoredMode = repository.getConnectionModeSnapshot()
+        val restoredAutoExec = repository.getAutoExecutionEnabledSnapshot()
         val demoProfile = repository.getAccountProfile(TradingEnvironment.DEMO)
         val persistedBasket = repository.getActiveBasketSnapshot()
-        val demoUsesDefaultSimProfile = demoProfile.broker == "Demo MT5 Broker (Sim)" &&
-            !demoProfile.hasStoredPassword &&
-            !demoProfile.hasStoredApiToken
-        val effectiveStartupMode = if (restoredMode == ConnectionMode.MT5_BRIDGE && demoUsesDefaultSimProfile) {
-            ConnectionMode.SIMULATION
-        } else {
-            restoredMode
-        }
-        if (effectiveStartupMode != restoredMode) {
-            repository.setConnectionMode(effectiveStartupMode)
+        val effectiveStartupMode = restoredMode
+        if (effectiveStartupMode == ConnectionMode.MT5_BRIDGE) {
+            syncRemoteBridgeEndpoint(TradingEnvironment.DEMO)
         }
 
         // Mandatory safety rule on restart: clear all prior authorizations and stay DISARMED
@@ -154,6 +188,7 @@ class TradingCoordinator(
             it.copy(
                 activeEnvironment = TradingEnvironment.DEMO,
                 connectionMode = effectiveStartupMode,
+                autoExecutionEnabled = restoredAutoExec,
                 engineStatus = EngineStatus.DISARMED,
                 operationalState = OperationalState.RECOVERING,
                 isConnected = false,
@@ -166,6 +201,8 @@ class TradingCoordinator(
         }
 
         val gateway = activeGateway()
+        val healthInfo = gateway.checkHealth().getOrNull()
+        val execStatus = gateway.fetchExecutionStatus().getOrNull()
         val report = accountManager.verifyProfile(demoProfile, gateway)
         val riskConfig = repository.getRiskConfigSnapshot()
 
@@ -178,14 +215,16 @@ class TradingCoordinator(
             gateway
         }
         val brokerPositionsRes = reconciliationGateway.fetchOpenPositions()
+        val pendingOrdersRes = reconciliationGateway.fetchPendingOrders()
         var faultMsg: String? = null
         var decision = report.summaryMessage
         var recoveredPositionsCount = 0
+        val brokerPositions = brokerPositionsRes.getOrNull().orEmpty()
+        val pendingOrders = pendingOrdersRes.getOrNull().orEmpty()
 
         if (brokerPositionsRes.isFailure) {
             faultMsg = "Startup reconciliation failed: ${brokerPositionsRes.exceptionOrNull()?.message}"
         } else {
-            val brokerPositions = brokerPositionsRes.getOrThrow()
             if (persistedBasket != null && brokerPositions.isEmpty()) {
                 if (reconciliationGateway.isSimulated && persistedBasket.positions.isNotEmpty()) {
                     simulatedGateway.seedRestoredPositions(persistedBasket.positions)
@@ -235,6 +274,10 @@ class TradingCoordinator(
                 authorizations = clearedAuths,
                 profileTelemetries = updatedTelemetries,
                 accountRuntime = report.runtimeInfo,
+                bridgeHealth = healthInfo,
+                bridgeExecutionStatus = execStatus,
+                synchronizedPositions = brokerPositions,
+                synchronizedPendingOrders = pendingOrders,
                 lastVerificationReport = report,
                 activeFaultMessage = faultMsg,
                 currencyConfirmedForActiveSession = currencyAligned,
@@ -308,7 +351,11 @@ class TradingCoordinator(
 
         val env = _state.value.activeEnvironment
         val profile = repository.getAccountProfile(env)
+        if (mode == ConnectionMode.MT5_BRIDGE) {
+            syncRemoteBridgeEndpoint(env)
+        }
         val gateway = activeGateway()
+        val healthInfo = gateway.checkHealth().getOrNull()
         val report = accountManager.verifyProfile(profile, gateway)
         val riskConfig = repository.getRiskConfigSnapshot()
         val currencyAligned = report.runtimeInfo?.currency?.equals(riskConfig.confirmedCurrency, ignoreCase = true) ?: false
@@ -329,14 +376,64 @@ class TradingCoordinator(
                 isAccountVerified = report.passed,
                 profileTelemetries = updatedTelemetries,
                 accountRuntime = report.runtimeInfo,
+                bridgeHealth = healthInfo,
                 lastVerificationReport = report,
                 currencyConfirmedForActiveSession = currencyAligned,
                 lastDecisionSummary = report.summaryMessage
             )
         }
         updateHeartbeats(timeProviderMs())
-        refreshMarketSnapshotInternal(emitStep = false)
+        refreshMarketSnapshotInternal(emitStep = (mode == ConnectionMode.SIMULATION))
         notifyServiceState()
+    }
+
+    suspend fun testBridgeHealth(targetEnv: TradingEnvironment = _state.value.activeEnvironment): Result<BridgeHealthInfo> = cycleMutex.withLock {
+        syncRemoteBridgeEndpoint(targetEnv)
+        val healthRes = remoteBridgeGateway.checkHealth()
+        if (healthRes.isSuccess) {
+            val h = healthRes.getOrThrow()
+            val statusRes = if (remoteBridgeGateway.hasApiToken()) remoteBridgeGateway.fetchBridgeStatus().getOrNull() else null
+            val merged = statusRes ?: h
+            _state.update {
+                it.copy(
+                    bridgeHealth = merged,
+                    lastDecisionSummary = "Bridge /health OK (MT5 init=${merged.mt5Initialized}, conn=${merged.mt5Connected}, armed=${merged.executionArmed}, mode=${merged.mode ?: "STANDARD"})",
+                    lastExecutionDiagnostic = null
+                )
+            }
+            Result.success(merged)
+        } else {
+            val errMsg = healthRes.exceptionOrNull()?.message ?: "Bridge health check failed"
+            _state.update {
+                it.copy(
+                    bridgeHealth = BridgeHealthInfo(reachable = false, status = "unreachable", errorMessage = errMsg),
+                    lastExecutionDiagnostic = errMsg,
+                    lastDecisionSummary = errMsg
+                )
+            }
+            Result.failure(healthRes.exceptionOrNull() ?: IllegalStateException(errMsg))
+        }
+    }
+
+    suspend fun setAutoExecutionEnabled(enabled: Boolean) = cycleMutex.withLock {
+        repository.setAutoExecutionEnabled(enabled)
+        _state.update {
+            it.copy(
+                autoExecutionEnabled = enabled,
+                lastDecisionSummary = if (enabled) {
+                    "Automatic trade execution ENABLED (executes automatically when ARMED)."
+                } else {
+                    "Automatic trade execution PAUSED (signals remain ACCEPTED until you manually execute or cancel)."
+                }
+            )
+        }
+        repository.logEvent(
+            category = LogCategory.SYSTEM,
+            level = LogLevel.INFO,
+            message = if (enabled) "Auto execution ENABLED" else "Auto execution DISABLED (Manual mode)",
+            details = "Signals will ${if (enabled) "execute automatically when armed" else "await explicit manual execution click"}",
+            source = "OPERATOR"
+        )
     }
 
     /**
@@ -345,6 +442,10 @@ class TradingCoordinator(
     suspend fun verifyProfile(targetEnv: TradingEnvironment = _state.value.activeEnvironment): VerificationReport = cycleMutex.withLock {
         val profile = repository.getAccountProfile(targetEnv)
         val gateway = if (targetEnv == _state.value.activeEnvironment) activeGateway() else gatewayForProfileVerify(targetEnv)
+        if (!gateway.isSimulated) {
+            syncRemoteBridgeEndpoint(targetEnv)
+        }
+        val healthInfo = gateway.checkHealth().getOrNull()
         val report = accountManager.verifyProfile(profile, gateway)
         val riskConfig = repository.getRiskConfigSnapshot()
         val now = timeProviderMs()
@@ -379,6 +480,10 @@ class TradingCoordinator(
                     message = "${targetEnv.name} auto-disarmed during verification",
                     details = report.summaryMessage,
                     source = "JARVIS"
+                )
+                alertDispatcher?.dispatch(
+                    AlertEventKind.EMERGENCY_DISARM,
+                    "${targetEnv.name} auto-disarmed during verification: ${report.summaryMessage}"
                 )
             }
         }
@@ -644,6 +749,65 @@ class TradingCoordinator(
             )
         }
 
+        // Synchronize arming with Windows MT5 Bridge via POST /api/v1/execution/arm
+        var latestBridgeStatus: BridgeExecutionStatus? = null
+        var latestBridgeHealth: BridgeHealthInfo? = null
+        if (!gateway.isSimulated) {
+            syncRemoteBridgeEndpoint(targetEnvironment)
+            val healthRes = gateway.checkHealth()
+            if (healthRes.isFailure) {
+                val msg = "Bridge health check failed before arming: ${healthRes.exceptionOrNull()?.message}"
+                _state.update { it.copy(lastDecisionSummary = msg, lastExecutionDiagnostic = msg) }
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+            val bridgeHealth = healthRes.getOrThrow()
+            latestBridgeHealth = bridgeHealth
+            if (!bridgeHealth.reachable || !bridgeHealth.mt5Initialized || !bridgeHealth.mt5Connected) {
+                val msg = "Bridge terminal is not ready (status=${bridgeHealth.status}, init=${bridgeHealth.mt5Initialized}, conn=${bridgeHealth.mt5Connected})."
+                _state.update { it.copy(bridgeHealth = bridgeHealth, lastDecisionSummary = msg, lastExecutionDiagnostic = msg) }
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+            if (bridgeHealth.mode.equals("DEMO_ONLY", ignoreCase = true) && targetEnvironment == TradingEnvironment.LIVE) {
+                val msg = "Bridge is running in DEMO_ONLY mode; LIVE trading authorization is blocked."
+                _state.update { it.copy(bridgeHealth = bridgeHealth, lastDecisionSummary = msg, lastExecutionDiagnostic = msg) }
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+            val loginLong = freshPreflight.verifiedIdentity.login.trim().toLongOrNull()
+                ?: return@withLock Result.failure(
+                    IllegalArgumentException("MT5 login '${freshPreflight.verifiedIdentity.login}' must be numeric to arm bridge execution.")
+                )
+            val armRes = gateway.armExecution(
+                environment = targetEnvironment,
+                login = loginLong,
+                server = freshPreflight.verifiedIdentity.server
+            )
+            if (armRes.isFailure) {
+                val msg = "Bridge /api/v1/execution/arm rejected: ${armRes.exceptionOrNull()?.message}"
+                _state.update { it.copy(bridgeHealth = bridgeHealth, lastDecisionSummary = msg, lastExecutionDiagnostic = msg) }
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+            val armStatus = armRes.getOrThrow()
+            if (!armStatus.armed) {
+                val msg = "Bridge refused to arm execution: ${armStatus.message ?: "execution_armed=false"}"
+                _state.update { it.copy(bridgeHealth = bridgeHealth, bridgeExecutionStatus = armStatus, lastDecisionSummary = msg, lastExecutionDiagnostic = msg) }
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+            latestBridgeStatus = gateway.fetchExecutionStatus().getOrNull() ?: armStatus
+            if (latestBridgeStatus.mode.equals("DEMO_ONLY", ignoreCase = true) && targetEnvironment == TradingEnvironment.LIVE) {
+                gateway.disarmExecution()
+                val msg = "Bridge confirmed DEMO_ONLY mode; LIVE trading cannot remain armed."
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+            if (!latestBridgeStatus.armed) {
+                val msg = "Bridge /api/v1/execution/status returned DISARMED immediately after arm request."
+                _state.update { it.copy(bridgeExecutionStatus = latestBridgeStatus, lastDecisionSummary = msg, lastExecutionDiagnostic = msg) }
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+        } else {
+            val loginLong = freshPreflight.verifiedIdentity.login.trim().toLongOrNull() ?: 12345678L
+            latestBridgeStatus = gateway.armExecution(targetEnvironment, loginLong, freshPreflight.verifiedIdentity.server).getOrNull()
+        }
+
         val now = timeProviderMs()
         val nextConnectionMode = if (targetEnvironment == TradingEnvironment.LIVE) {
             ConnectionMode.MT5_BRIDGE
@@ -732,9 +896,12 @@ class TradingCoordinator(
                 authorizations = newAuths,
                 profileTelemetries = updatedTelemetries,
                 accountRuntime = freshPreflight.runtimeInfo,
+                bridgeHealth = latestBridgeHealth ?: it.bridgeHealth,
+                bridgeExecutionStatus = latestBridgeStatus ?: it.bridgeExecutionStatus,
                 lastVerificationReport = report,
                 pendingAuthorizationPreflight = null,
                 activeFaultMessage = null,
+                lastExecutionDiagnostic = null,
                 lastDecisionSummary = "${opState.label} authorized for ${freshPreflight.verifiedIdentity.login} @ ${freshPreflight.verifiedIdentity.server}."
             )
         }
@@ -762,6 +929,12 @@ class TradingCoordinator(
     ) = cycleMutex.withLock {
         val cur = _state.value
         val now = timeProviderMs()
+        val gateway = if (targetEnvironment == cur.activeEnvironment) activeGateway() else gatewayForProfileVerify(targetEnvironment)
+        if (!gateway.isSimulated) {
+            syncRemoteBridgeEndpoint(targetEnvironment)
+        }
+        val bridgeDisarmStatus = gateway.disarmExecution().getOrNull()
+
         val disarmedAuth = AccountExecutionAuthorization(
             environment = targetEnvironment,
             isAuthorized = false,
@@ -797,11 +970,13 @@ class TradingCoordinator(
                 liveActivationConfirmed = updatedAuths[TradingEnvironment.LIVE]?.isAuthorized == true,
                 authorizations = updatedAuths,
                 profileTelemetries = updatedTelemetries,
+                bridgeExecutionStatus = bridgeDisarmStatus ?: it.bridgeExecutionStatus?.copy(armed = false),
                 lastDecisionSummary = "${targetEnvironment.name} DISARMED: New entries blocked immediately.$openNote"
             )
         }
         updateHeartbeats(now)
         notifyServiceState()
+        val wasAuthorized = cur.isAuthorizedFor(targetEnvironment)
         repository.logEvent(
             category = LogCategory.SYSTEM,
             level = LogLevel.INFO,
@@ -809,6 +984,12 @@ class TradingCoordinator(
             details = "$reason.$openNote",
             source = "OPERATOR"
         )
+        if (wasAuthorized) {
+            alertDispatcher?.dispatch(
+                AlertEventKind.EMERGENCY_DISARM,
+                "${targetEnvironment.name} execution disarmed: $reason.$openNote"
+            )
+        }
     }
 
     suspend fun disarmDemo() = disarmEnvironment(TradingEnvironment.DEMO, "Operator clicked DISARM DEMO")
@@ -1048,6 +1229,24 @@ class TradingCoordinator(
         val riskConfig = repository.getRiskConfigSnapshot()
         val activeBasket = repository.getActiveBasketSnapshot()
 
+        // Always sync live pending orders and open positions with the broker (even while DISARMED)
+        val pendingOrdersRes = gateway.fetchPendingOrders(symbol)
+        if (pendingOrdersRes.isSuccess) {
+            _state.update { it.copy(synchronizedPendingOrders = pendingOrdersRes.getOrThrow()) }
+        }
+
+        cur.accountRuntime?.let { acct ->
+            val effMinFreeMargin = CurrencyConverter.convert(riskConfig.minFreeMargin, riskConfig.riskReferenceCurrency, accountCurrency)
+            val lowMarginLevel = acct.margin > 0.0 && acct.marginLevelPct < riskConfig.minMarginLevelPct * 1.25
+            val lowFreeMargin = acct.freeMargin < effMinFreeMargin
+            if (lowMarginLevel || lowFreeMargin) {
+                alertDispatcher?.dispatch(
+                    eventKind = AlertEventKind.MARGIN_WARNING,
+                    summary = "Margin warning on ${activeEnv.name}: Level=${"%.1f".format(acct.marginLevelPct)}% (min ${riskConfig.minMarginLevelPct}%), Free=${"%.2f".format(acct.freeMargin)} $accountCurrency"
+                )
+            }
+        }
+
         // Always protect and manage an existing open basket even when DISARMED (protection never sleeps!)
         if (activeBasket != null) {
             val posRes = gateway.fetchOpenPositions(symbol)
@@ -1055,7 +1254,9 @@ class TradingCoordinator(
                 triggerFault("Lost position feed while managing basket ${activeBasket.basketId}: ${posRes.exceptionOrNull()?.message}")
                 return@withLock
             }
-            val livePositions = posRes.getOrThrow().filter { it.basketId == activeBasket.basketId || it.symbol == activeBasket.symbol }
+            val allPositions = posRes.getOrThrow()
+            _state.update { it.copy(synchronizedPositions = allPositions) }
+            val livePositions = allPositions.filter { it.basketId == activeBasket.basketId || it.symbol == activeBasket.symbol }
             if (livePositions.isEmpty()) {
                 triggerFault("Reconciliation fault: Basket ${activeBasket.basketId} has 0 broker positions.")
                 return@withLock
@@ -1086,6 +1287,12 @@ class TradingCoordinator(
                     else ->
                         "Managing ${eval.updatedBasket.basketId} | Net: ${"%+.2f".format(eval.updatedBasket.netPnl)} $accountCurrency | Stop: ${"%.2f".format(eval.updatedBasket.activeStopThreshold)}"
                 }
+                if (eval.updatedBasket.trailingActivated && !activeBasket.trailingActivated) {
+                    alertDispatcher?.dispatch(
+                        AlertEventKind.TRAILING_FLOOR_LOCKED,
+                        "Basket ${eval.updatedBasket.basketId} trailing activated at +${"%.2f".format(eval.updatedBasket.highWaterProfit)} $accountCurrency (Floor +${"%.2f".format(eval.updatedBasket.protectedFloor)})"
+                    )
+                }
                 val prefix = if (cur.isAuthorizedFor(activeEnv)) "" else "[DISARMED PROTECTION] "
                 _state.update {
                     it.copy(
@@ -1096,29 +1303,48 @@ class TradingCoordinator(
             }
             updateHeartbeats(now)
             return@withLock
+        } else {
+            val idlePosRes = gateway.fetchOpenPositions(symbol)
+            if (idlePosRes.isSuccess) {
+                _state.update { it.copy(synchronizedPositions = idlePosRes.getOrThrow()) }
+            }
         }
 
-        // Strict execution isolation check before ANY new entry:
-        // Must have explicit authorization for the active environment AND matching verified identity AND ARMED engine status AND zero faults.
-        val auth = cur.authorizations[activeEnv]
-        val isAuthorizedForActive = auth != null &&
-            auth.isAuthorized &&
-            auth.environment == activeEnv &&
-            currentIdentity != null &&
-            auth.authorizedIdentity?.matches(currentIdentity) == true
-        val armed = cur.engineStatus == EngineStatus.ARMED_IDLE || cur.engineStatus == EngineStatus.ARMED_ACTIVE
-        if (!isAuthorizedForActive || !armed || cur.activeFaultMessage != null) {
+        val signal = cur.latestSignal
+        val quote = cur.latestQuote
+        if (signal == null || quote == null) {
             updateHeartbeats(now)
             return@withLock
         }
 
-        val signal = cur.latestSignal ?: return@withLock
-        val quote = cur.latestQuote ?: return@withLock
+        val alreadyFinalForSignal = cur.activeSignalForExecution?.signalId == signal.signalId &&
+            cur.executionLifecycleState in setOf(
+                ExecutionLifecycleState.EXECUTED,
+                ExecutionLifecycleState.PARTIALLY_EXECUTED,
+                ExecutionLifecycleState.CANCELLED,
+                ExecutionLifecycleState.SUBMITTING
+            )
+        if (alreadyFinalForSignal) {
+            updateHeartbeats(now)
+            return@withLock
+        }
+
         val progression = repository.getProgressionSnapshot()
-        val alreadyProcessed = repository.isSignalAlreadyProcessed(signal.signalId)
+        val alreadyProcessed = repository.isSignalAlreadyProcessed(signal.signalId) ||
+            signal.signalId in inFlightOrSubmittedSignals
         val dailyPnl = computeTodayRealizedPnl()
         val closedHistory = repository.getClosedBasketsSnapshot()
         val perf = performanceCalculator.calculate(closedHistory)
+
+        // Track explicit signal lifecycle progression before checking authorization/auto-execution
+        if (signal.accepted && signal.direction != null) {
+            _state.update {
+                it.copy(
+                    executionLifecycleState = ExecutionLifecycleState.VALIDATING,
+                    activeSignalForExecution = signal
+                )
+            }
+        }
 
         val riskResult = riskEngine.validatePreTrade(
             environment = cur.activeEnvironment,
@@ -1145,9 +1371,31 @@ class TradingCoordinator(
                     reason = riskResult.rejectionReasons.firstOrNull() ?: "Waiting for valid setup"
                 )
             }
+            val marginOrDrawdownBlocked = riskResult.rejectionReasons.any {
+                it.contains("margin", ignoreCase = true) ||
+                    it.contains("equity", ignoreCase = true) ||
+                    it.contains("drawdown", ignoreCase = true)
+            }
+            if (marginOrDrawdownBlocked) {
+                alertDispatcher?.dispatch(
+                    AlertEventKind.MARGIN_WARNING,
+                    riskResult.rejectionReasons.firstOrNull {
+                        it.contains("margin", ignoreCase = true) ||
+                            it.contains("equity", ignoreCase = true) ||
+                            it.contains("drawdown", ignoreCase = true)
+                    } ?: "Margin or drawdown limit warning"
+                )
+            }
+            val nextLifecycle = when {
+                alreadyProcessed -> cur.executionLifecycleState
+                signal.accepted && signal.direction != null -> ExecutionLifecycleState.REJECTED
+                else -> ExecutionLifecycleState.NONE
+            }
             _state.update {
                 it.copy(
-                    engineStatus = EngineStatus.ARMED_IDLE,
+                    executionLifecycleState = nextLifecycle,
+                    activeSignalForExecution = if (signal.accepted) signal else null,
+                    engineStatus = if (it.isAuthorizedFor(activeEnv) && it.activeFaultMessage == null) EngineStatus.ARMED_IDLE else it.engineStatus,
                     lastDecisionSummary = riskResult.rejectionReasons.firstOrNull() ?: "Scanning Gold market — waiting"
                 )
             }
@@ -1155,59 +1403,464 @@ class TradingCoordinator(
             return@withLock
         }
 
+        // Signal passed all risk checks -> explicitly VALIDATED & ACCEPTED (Not Executed yet)
+        _state.update {
+            it.copy(
+                executionLifecycleState = ExecutionLifecycleState.ACCEPTED,
+                activeSignalForExecution = signal
+            )
+        }
+
+        // Strict execution isolation check before submitting ANY order to MT5:
+        // Must have explicit authorization for active environment AND matching verified identity AND ARMED engine status AND zero faults.
+        val auth = cur.authorizations[activeEnv]
+        val isAuthorizedForActive = auth != null &&
+            auth.isAuthorized &&
+            auth.environment == activeEnv &&
+            currentIdentity != null &&
+            auth.authorizedIdentity?.matches(currentIdentity) == true
+        val armed = cur.engineStatus == EngineStatus.ARMED_IDLE || cur.engineStatus == EngineStatus.ARMED_ACTIVE
+        val bridgeArmedOk = gateway.isSimulated || cur.bridgeExecutionStatus?.armed != false
+        if (!isAuthorizedForActive || !armed || cur.activeFaultMessage != null || !bridgeArmedOk) {
+            val holdReason = when {
+                cur.activeFaultMessage != null -> "Signal ACCEPTED (Not Executed) — System fault halted"
+                !bridgeArmedOk -> "Signal ACCEPTED (Not Executed) — MT5 bridge is DISARMED"
+                else -> "Signal ACCEPTED (Not Executed) — ${activeEnv.name} execution DISARMED. Arm in Settings to execute."
+            }
+            _state.update { it.copy(lastDecisionSummary = holdReason) }
+            updateHeartbeats(now)
+            return@withLock
+        }
+
+        if (!cur.autoExecutionEnabled) {
+            _state.update {
+                it.copy(
+                    executionLifecycleState = ExecutionLifecycleState.ACCEPTED,
+                    activeSignalForExecution = signal,
+                    lastDecisionSummary = "Signal ACCEPTED (${signal.direction.name}, Score ${signal.heuristicAlignmentScore}) — Auto-execution PAUSED. Tap Execute Signal to submit."
+                )
+            }
+            updateHeartbeats(now)
+            return@withLock
+        }
+
+        submitBasketForSignalInternal(
+            signal = signal,
+            quote = quote,
+            activeEnv = activeEnv,
+            symbol = symbol,
+            accountCurrency = accountCurrency,
+            riskConfig = riskConfig,
+            positionCount = progression.nextBasketSize,
+            gateway = gateway,
+            triggerMode = "AUTO"
+        )
+    }
+
+    /**
+     * Explicit manual trigger to submit the currently ACCEPTED signal to MT5 Bridge.
+     * Uses the exact same bridge pipeline, duplicate guard, and risk checks as Auto Execution.
+     */
+    suspend fun executeAcceptedSignalManually(): Result<BasketExecutionResult> = cycleMutex.withLock {
+        val now = timeProviderMs()
+        val cur = _state.value
+        val activeEnv = cur.activeEnvironment
+        val gateway = activeGateway()
+        val signal = cur.activeSignalForExecution ?: cur.latestSignal
+        if (signal == null || !signal.accepted || signal.direction == null) {
+            val msg = "No accepted Gold trade signal is currently ready for manual execution."
+            _state.update { it.copy(lastExecutionDiagnostic = msg, lastDecisionSummary = msg) }
+            return@withLock Result.failure(IllegalStateException(msg))
+        }
+
+        val activeBasket = repository.getActiveBasketSnapshot()
+        if (activeBasket != null) {
+            val msg = "Cannot execute ${signal.signalId}: Basket ${activeBasket.basketId} is already active."
+            _state.update { it.copy(lastExecutionDiagnostic = msg, lastDecisionSummary = msg) }
+            return@withLock Result.failure(IllegalStateException(msg))
+        }
+
+        val auth = cur.authorizations[activeEnv]
+        val currentIdentity = cur.accountRuntime?.toIdentity(activeEnv)
+        val isAuthorizedForActive = auth != null &&
+            auth.isAuthorized &&
+            auth.environment == activeEnv &&
+            currentIdentity != null &&
+            auth.authorizedIdentity?.matches(currentIdentity) == true
+        val armed = cur.engineStatus == EngineStatus.ARMED_IDLE || cur.engineStatus == EngineStatus.ARMED_ACTIVE
+        if (!isAuthorizedForActive || !armed || cur.activeFaultMessage != null) {
+            val msg = "Cannot execute signal: ${activeEnv.name} execution is DISARMED or faulted. Arm execution first."
+            _state.update {
+                it.copy(
+                    executionLifecycleState = ExecutionLifecycleState.REJECTED,
+                    lastExecutionDiagnostic = msg,
+                    lastDecisionSummary = msg
+                )
+            }
+            return@withLock Result.failure(BridgeGatewayException(BridgeErrorCategory.EXECUTION_DISARMED, null, msg))
+        }
+
+        if (!gateway.isSimulated) {
+            syncRemoteBridgeEndpoint(activeEnv)
+            val statusRes = gateway.fetchExecutionStatus()
+            val bridgeStatus = statusRes.getOrNull()
+            if (bridgeStatus != null) {
+                _state.update { it.copy(bridgeExecutionStatus = bridgeStatus) }
+                if (!bridgeStatus.armed) {
+                    val msg = "Execution blocked: MT5 bridge reports DISARMED. Re-arm ${activeEnv.name} in Settings."
+                    disarmLocallyOnBridgeDisarm(activeEnv, msg, now)
+                    return@withLock Result.failure(BridgeGatewayException(BridgeErrorCategory.EXECUTION_DISARMED, 403, msg))
+                }
+            }
+        }
+
+        val riskConfig = repository.getRiskConfigSnapshot()
+        val progression = repository.getProgressionSnapshot()
+        val symbol = cur.accountRuntime?.resolvedGoldSymbol ?: "XAUUSD"
+        val accountCurrency = cur.accountRuntime?.currency ?: "USC"
+        val quote = cur.latestQuote
+        val alreadyProcessed = repository.isSignalAlreadyProcessed(signal.signalId) ||
+            signal.signalId in inFlightOrSubmittedSignals
+        val dailyPnl = computeTodayRealizedPnl()
+        val perf = performanceCalculator.calculate(repository.getClosedBasketsSnapshot())
+
+        val riskResult = riskEngine.validatePreTrade(
+            environment = activeEnv,
+            accountInfo = cur.accountRuntime,
+            quote = quote,
+            signal = signal,
+            riskConfig = riskConfig,
+            requestedPositionCount = progression.nextBasketSize,
+            activeBasket = null,
+            dailyRealizedPnl = dailyPnl,
+            currentPeakToTroughDrawdown = perf.maxDrawdown,
+            alreadyProcessedSignal = alreadyProcessed,
+            hasActiveFault = cur.activeFaultMessage != null,
+            gateway = gateway
+        )
+        _state.update { it.copy(lastRiskCheck = riskResult) }
+        if (!riskResult.allowed) {
+            val msg = riskResult.rejectionReasons.firstOrNull() ?: "Pre-trade risk validation rejected manual execution."
+            _state.update {
+                it.copy(
+                    executionLifecycleState = ExecutionLifecycleState.REJECTED,
+                    lastExecutionDiagnostic = msg,
+                    lastDecisionSummary = "Manual execution blocked: $msg"
+                )
+            }
+            return@withLock Result.failure(IllegalStateException(msg))
+        }
+
+        val execResult = submitBasketForSignalInternal(
+            signal = signal,
+            quote = quote,
+            activeEnv = activeEnv,
+            symbol = symbol,
+            accountCurrency = accountCurrency,
+            riskConfig = riskConfig,
+            positionCount = progression.nextBasketSize,
+            gateway = gateway,
+            triggerMode = "MANUAL"
+        )
+        return@withLock if (execResult.success || (execResult.partial && !execResult.rolledBack && execResult.openedPositions.isNotEmpty())) {
+            Result.success(execResult)
+        } else {
+            Result.failure(
+                BridgeGatewayException(
+                    category = execResult.errorCategory ?: BridgeErrorCategory.UNKNOWN,
+                    httpStatus = execResult.httpStatus,
+                    message = execResult.errorMessage ?: "Execution failed"
+                )
+            )
+        }
+    }
+
+    suspend fun cancelPendingSignal() = cycleMutex.withLock {
+        val signal = _state.value.activeSignalForExecution ?: _state.value.latestSignal ?: return@withLock
+        inFlightOrSubmittedSignals.add(signal.signalId)
+        repository.recordRejectedSignal(
+            signalId = signal.signalId,
+            direction = signal.direction?.name ?: "WAIT",
+            score = signal.heuristicAlignmentScore,
+            reason = "Cancelled by operator before MT5 submission"
+        )
+        _state.update {
+            it.copy(
+                executionLifecycleState = ExecutionLifecycleState.CANCELLED,
+                activeSignalForExecution = null,
+                lastExecutionDiagnostic = null,
+                lastDecisionSummary = "Signal ${signal.signalId} cancelled locally by operator (not sent to MT5)."
+            )
+        }
+        repository.logEvent(
+            category = LogCategory.TRADE,
+            level = LogLevel.INFO,
+            message = "Pending signal ${signal.signalId} cancelled",
+            details = "Operator cancelled accepted signal before bridge order submission",
+            source = "OPERATOR"
+        )
+    }
+
+    private suspend fun submitBasketForSignalInternal(
+        signal: SignalEvaluation,
+        quote: MarketQuote?,
+        activeEnv: TradingEnvironment,
+        symbol: String,
+        accountCurrency: String,
+        riskConfig: RiskConfig,
+        positionCount: Int,
+        gateway: Mt5Gateway,
+        triggerMode: String
+    ): BasketExecutionResult {
+        val now = timeProviderMs()
+        val direction = signal.direction ?: return BasketExecutionResult(
+            success = false,
+            openedPositions = emptyList(),
+            errorMessage = "Signal has no direction",
+            requestedCount = positionCount,
+            openedCount = 0,
+            errorCategory = BridgeErrorCategory.VALIDATION_ERROR
+        )
+
+        val basketId = "#${basketSequenceNumber++}-${UUID.randomUUID().toString().take(4).uppercase()}"
+        if (signal.signalId in inFlightOrSubmittedSignals ||
+            repository.isSignalAlreadyProcessed(signal.signalId) ||
+            repository.hasSuccessfulOrInFlightExecution(signal.signalId, basketId)
+        ) {
+            val dupMsg = "Duplicate execution blocked for signal ${signal.signalId}"
+            _state.update {
+                it.copy(
+                    executionLifecycleState = ExecutionLifecycleState.REJECTED,
+                    lastExecutionDiagnostic = dupMsg,
+                    lastDecisionSummary = dupMsg
+                )
+            }
+            return BasketExecutionResult(
+                success = false,
+                openedPositions = emptyList(),
+                errorMessage = dupMsg,
+                requestedCount = positionCount,
+                openedCount = 0,
+                errorCategory = BridgeErrorCategory.VALIDATION_ERROR
+            )
+        }
+
+        // Symbol & volume pre-flight payload sanitization against broker + bridge limits
+        val cur = _state.value
+        val spec = cur.accountRuntime?.symbolSpec
+        val minLot = spec?.volumeMin ?: 0.01
+        val maxLot = minOf(spec?.volumeMax ?: 10.0, BRIDGE_DEFAULT_MAX_LOT_PER_POSITION)
+        val stepLot = (spec?.volumeStep ?: 0.01).coerceAtLeast(0.001)
+        val quantizedSteps = round((riskConfig.lotPerPosition - minLot) / stepLot)
+        val quantizedLot = ((minLot + quantizedSteps * stepLot) * 1000.0).let { round(it) / 1000.0 }
+        val stepMismatch = abs(quantizedLot - riskConfig.lotPerPosition) > 1e-4
+
+        if (symbol.isBlank() || (!symbol.uppercase().contains("XAU") && !symbol.uppercase().contains("GOLD"))) {
+            val errMsg = "Invalid gold symbol '$symbol' for MT5 execution"
+            recordAndFailExecution(
+                now = now,
+                signal = signal,
+                basketId = basketId,
+                activeEnv = activeEnv,
+                symbol = symbol,
+                direction = direction,
+                positionCount = positionCount,
+                lotSize = riskConfig.lotPerPosition,
+                slippage = riskConfig.maxSlippagePoints,
+                lifecycle = ExecutionLifecycleState.REJECTED,
+                summary = errMsg,
+                category = BridgeErrorCategory.INVALID_SYMBOL
+            )
+            return BasketExecutionResult(
+                success = false,
+                openedPositions = emptyList(),
+                errorMessage = errMsg,
+                requestedCount = positionCount,
+                openedCount = 0,
+                errorCategory = BridgeErrorCategory.INVALID_SYMBOL
+            )
+        }
+
+        if (riskConfig.lotPerPosition < minLot - 1e-6 ||
+            riskConfig.lotPerPosition > maxLot + 1e-6 ||
+            stepMismatch
+        ) {
+            val errMsg = "Lot size ${riskConfig.lotPerPosition} outside valid step bounds [$minLot..$maxLot step $stepLot]"
+            recordAndFailExecution(
+                now = now,
+                signal = signal,
+                basketId = basketId,
+                activeEnv = activeEnv,
+                symbol = symbol,
+                direction = direction,
+                positionCount = positionCount,
+                lotSize = riskConfig.lotPerPosition,
+                slippage = riskConfig.maxSlippagePoints,
+                lifecycle = ExecutionLifecycleState.REJECTED,
+                summary = errMsg,
+                category = BridgeErrorCategory.INVALID_VOLUME
+            )
+            return BasketExecutionResult(
+                success = false,
+                openedPositions = emptyList(),
+                errorMessage = errMsg,
+                requestedCount = positionCount,
+                openedCount = 0,
+                errorCategory = BridgeErrorCategory.INVALID_VOLUME
+            )
+        }
+
+        val clampedSlippage = riskConfig.maxSlippagePoints.coerceIn(1, BRIDGE_MAX_SLIPPAGE_POINTS)
+        if (!gateway.isSimulated) {
+            syncRemoteBridgeEndpoint(activeEnv)
+        }
+
+        // Mark signal as in-flight BEFORE sending the network request to guarantee at-most-once POST per signalId
+        inFlightOrSubmittedSignals.add(signal.signalId)
+
         val effMaxLoss = CurrencyConverter.convert(riskConfig.maxBasketLoss, riskConfig.riskReferenceCurrency, accountCurrency)
         val effTrailAct = CurrencyConverter.convert(riskConfig.trailingActivationProfit, riskConfig.riskReferenceCurrency, accountCurrency)
         val effTrailDist = CurrencyConverter.convert(riskConfig.trailingDistance, riskConfig.riskReferenceCurrency, accountCurrency)
         val effAdaptiveTp = CurrencyConverter.convert(riskConfig.adaptiveTpThreshold, riskConfig.riskReferenceCurrency, accountCurrency)
 
         voiceAssistant?.announceOpportunityDetected(
-            direction = signal.direction,
-            basketSize = progression.nextBasketSize,
-            lotPerPos = riskConfig.lotPerPosition,
+            direction = direction,
+            basketSize = positionCount,
+            lotPerPos = quantizedLot,
             maxLoss = effMaxLoss,
             currency = accountCurrency,
-            environment = cur.activeEnvironment
+            environment = activeEnv
         )
 
-        val basketId = "#${basketSequenceNumber++}-${UUID.randomUUID().toString().take(4).uppercase()}"
-        val exec = gateway.openBasketPositions(
+        _state.update {
+            it.copy(
+                executionLifecycleState = ExecutionLifecycleState.SUBMITTING,
+                activeSignalForExecution = signal,
+                lastExecutionDiagnostic = null,
+                lastDecisionSummary = "Submitting $basketId [$triggerMode] (${direction.name} ${positionCount}x${"%.2f".format(quantizedLot)} $symbol) to MT5 Bridge..."
+            )
+        }
+
+        val endpointLabel = if (gateway.isSimulated) "SIMULATION://basket/open" else "POST /api/v1/basket/open"
+        var exec = gateway.openBasketPositions(
             basketId = basketId,
             symbol = symbol,
-            direction = signal.direction,
-            positionCount = progression.nextBasketSize,
-            lotPerPosition = riskConfig.lotPerPosition,
-            maxSlippagePoints = riskConfig.maxSlippagePoints
+            direction = direction,
+            positionCount = positionCount,
+            lotPerPosition = quantizedLot,
+            maxSlippagePoints = clampedSlippage
         )
 
-        if (!exec.success || exec.openedPositions.isEmpty()) {
+        // Timeout reconciliation: inspect live broker positions for this basket before concluding failure; never blindly retry!
+        if (exec.timedOut && exec.openedPositions.isEmpty()) {
+            val reconcileRes = gateway.fetchOpenPositions(symbol)
+            if (reconcileRes.isSuccess) {
+                val recoveredForBasket = reconcileRes.getOrThrow().filter { it.basketId == basketId }
+                if (recoveredForBasket.isNotEmpty()) {
+                    val isPartialRecovery = recoveredForBasket.size < positionCount
+                    exec = BasketExecutionResult(
+                        success = !isPartialRecovery,
+                        openedPositions = recoveredForBasket,
+                        errorMessage = if (isPartialRecovery) {
+                            "Timeout recovered partial fill: ${recoveredForBasket.size}/$positionCount positions live on broker"
+                        } else {
+                            "Timeout reconciled: all ${recoveredForBasket.size} positions confirmed live on MT5"
+                        },
+                        requestedCount = positionCount,
+                        openedCount = recoveredForBasket.size,
+                        partial = isPartialRecovery,
+                        rolledBack = false,
+                        httpStatus = exec.httpStatus,
+                        bridgeStatus = "RECONCILED_AFTER_TIMEOUT",
+                        errorCategory = if (isPartialRecovery) BridgeErrorCategory.NONE else BridgeErrorCategory.NONE,
+                        timedOut = true
+                    )
+                }
+            }
+        }
+
+        // Rolled back by bridge -> no live positions remain -> FAILED
+        if (exec.rolledBack || exec.openedPositions.isEmpty()) {
+            val category = exec.errorCategory ?: BridgeErrorCategory.MT5_ORDER_REJECTED
+            val failureLifecycle = when (category) {
+                BridgeErrorCategory.EXECUTION_DISARMED,
+                BridgeErrorCategory.DEMO_ONLY_RESTRICTED,
+                BridgeErrorCategory.INVALID_SYMBOL,
+                BridgeErrorCategory.INVALID_VOLUME,
+                BridgeErrorCategory.AUTH_MISSING,
+                BridgeErrorCategory.AUTH_REJECTED,
+                BridgeErrorCategory.VALIDATION_ERROR -> ExecutionLifecycleState.REJECTED
+                else -> ExecutionLifecycleState.FAILED
+            }
             val failures = cur.consecutiveExecutionFailures + 1
+            val diagnostic = buildString {
+                if (exec.rolledBack) append("Bridge rolled back partial fill: ")
+                append(exec.errorMessage ?: "MT5 execution failed (${category.label})")
+                if (quote != null) append(" [Bid=${quote.bid}/Ask=${quote.ask}]")
+            }
+
+            repository.recordExecutionAttempt(
+                ExecutionAttemptRecord(
+                    timestampMs = now,
+                    signalId = signal.signalId,
+                    basketId = basketId,
+                    environment = activeEnv,
+                    symbol = symbol,
+                    direction = direction,
+                    requestedCount = positionCount,
+                    openedCount = 0,
+                    lotPerPosition = quantizedLot,
+                    maxSlippagePoints = clampedSlippage,
+                    endpoint = endpointLabel,
+                    httpStatus = exec.httpStatus,
+                    lifecycleState = failureLifecycle,
+                    bridgeResponseSummary = exec.bridgeStatus ?: failureLifecycle.label,
+                    errorCategory = category.name,
+                    errorReason = diagnostic
+                )
+            )
             repository.logEvent(
                 category = LogCategory.FAULT,
                 level = LogLevel.ERROR,
-                message = "Basket execution rejected ($failures)",
-                details = exec.errorMessage ?: "Unknown execution failure",
+                message = "Basket execution ${failureLifecycle.name} ($failures) [${category.label}]",
+                details = diagnostic,
                 source = "BROKER"
             )
-            if (failures >= 3) {
-                triggerFault("Repeated broker execution rejections ($failures): ${exec.errorMessage}")
+
+            if (category == BridgeErrorCategory.EXECUTION_DISARMED) {
+                disarmLocallyOnBridgeDisarm(activeEnv, diagnostic, now)
+            }
+
+            if (failures >= 3 && !exec.timedOut) {
+                triggerFault("Repeated broker execution rejections ($failures): $diagnostic")
             } else {
                 _state.update {
                     it.copy(
+                        executionLifecycleState = failureLifecycle,
                         consecutiveExecutionFailures = failures,
-                        lastDecisionSummary = "Execution rejected: ${exec.errorMessage}"
+                        lastExecutionDiagnostic = diagnostic,
+                        lastDecisionSummary = "${failureLifecycle.label}: $diagnostic"
                     )
                 }
             }
             updateHeartbeats(now)
-            return@withLock
+            return exec
+        }
+
+        // At least 1 real position is OPEN on MT5 (either full or non-rolled-back partial fill)
+        val isPartial = exec.partial || exec.openedPositions.size < positionCount
+        val targetLifecycle = if (isPartial) {
+            ExecutionLifecycleState.PARTIALLY_EXECUTED
+        } else {
+            ExecutionLifecycleState.EXECUTED
         }
 
         val newBasket = ActiveBasket(
             basketId = basketId,
             signalId = signal.signalId,
-            environment = cur.activeEnvironment,
+            environment = activeEnv,
             symbol = symbol,
-            direction = signal.direction,
+            direction = direction,
             positions = exec.openedPositions,
             openedAtMs = now,
             initialStopLoss = effMaxLoss,
@@ -1222,37 +1875,125 @@ class TradingCoordinator(
             status = BasketStatus.OPEN,
             marketConditionAtEntry = signal.m1Snapshot.regime.label
         )
+
         repository.persistOpenedBasket(
             basket = newBasket,
             heuristicScore = signal.heuristicAlignmentScore,
-            reason = signal.reasons.firstOrNull() ?: "Confirmed setup",
+            reason = signal.reasons.firstOrNull() ?: "Confirmed setup ($triggerMode)",
             source = "BROKER"
         )
+        repository.recordExecutionAttempt(
+            ExecutionAttemptRecord(
+                timestampMs = now,
+                signalId = signal.signalId,
+                basketId = basketId,
+                environment = activeEnv,
+                symbol = symbol,
+                direction = direction,
+                requestedCount = positionCount,
+                openedCount = exec.openedPositions.size,
+                lotPerPosition = quantizedLot,
+                maxSlippagePoints = clampedSlippage,
+                endpoint = endpointLabel,
+                httpStatus = exec.httpStatus ?: 200,
+                lifecycleState = targetLifecycle,
+                bridgeResponseSummary = exec.bridgeStatus ?: if (isPartial) {
+                    "PARTIAL (${exec.openedPositions.size}/$positionCount)"
+                } else {
+                    "OPENED (${exec.openedPositions.size}/$positionCount)"
+                },
+                errorCategory = if (isPartial) BridgeErrorCategory.NONE.name else null,
+                errorReason = if (isPartial) exec.errorMessage else null
+            )
+        )
+
         refreshAccountRuntimeSnapshot()
-        val health = resolveHealthState(cur.lastVerificationReport, cur.activeEnvironment, EngineStatus.ARMED_ACTIVE, null, isRecovering = false)
-        val opState = resolveOperationalState(cur.activeEnvironment, EngineStatus.ARMED_ACTIVE, cur.authorizations, cur.lastVerificationReport, null, false)
+        val afterRefresh = _state.value
+        val health = resolveHealthState(afterRefresh.lastVerificationReport, activeEnv, EngineStatus.ARMED_ACTIVE, afterRefresh.activeFaultMessage, isRecovering = false)
+        val opState = resolveOperationalState(activeEnv, EngineStatus.ARMED_ACTIVE, afterRefresh.authorizations, afterRefresh.lastVerificationReport, afterRefresh.activeFaultMessage, false)
+        val diag = if (isPartial) {
+            "Partial fill: ${exec.openedPositions.size}/$positionCount positions opened in MT5 (${exec.errorMessage ?: "broker fill partial"}). Active protection running."
+        } else null
+        val summaryText = if (isPartial) {
+            "PARTIALLY EXECUTED Basket $basketId (${direction.name}, ${exec.openedPositions.size}/$positionCount positions) — protection active"
+        } else {
+            "EXECUTED Basket $basketId (${direction.name}, ${exec.openedPositions.size} positions @ ${"%.2f".format(newBasket.averageEntryPrice)})"
+        }
+
         _state.update {
             it.copy(
-                engineStatus = EngineStatus.ARMED_ACTIVE,
+                engineStatus = if (afterRefresh.activeFaultMessage != null) it.engineStatus else EngineStatus.ARMED_ACTIVE,
                 connectionHealth = health,
                 operationalState = opState,
+                executionLifecycleState = targetLifecycle,
+                activeSignalForExecution = null,
+                synchronizedPositions = exec.openedPositions,
                 consecutiveExecutionFailures = 0,
-                lastDecisionSummary = "Opened Basket $basketId (${signal.direction.name}, ${exec.openedPositions.size} positions)"
+                lastExecutionDiagnostic = diag,
+                lastDecisionSummary = summaryText
             )
         }
         updateHeartbeats(now)
         voiceAssistant?.announceExecutionConfirmed(
-            direction = signal.direction,
+            direction = direction,
             positionCount = exec.openedPositions.size,
             totalLots = newBasket.aggregateLots,
             avgEntryPrice = newBasket.averageEntryPrice,
-            environment = cur.activeEnvironment
+            environment = activeEnv
         )
+        alertDispatcher?.dispatch(
+            AlertEventKind.EXECUTION_OPENED,
+            summaryText
+        )
+        return exec
+    }
+
+    private suspend fun recordAndFailExecution(
+        now: Long,
+        signal: SignalEvaluation,
+        basketId: String,
+        activeEnv: TradingEnvironment,
+        symbol: String,
+        direction: com.example.core.model.TradeDirection,
+        positionCount: Int,
+        lotSize: Double,
+        slippage: Int,
+        lifecycle: ExecutionLifecycleState,
+        summary: String,
+        category: BridgeErrorCategory
+    ) {
+        repository.recordExecutionAttempt(
+            ExecutionAttemptRecord(
+                timestampMs = now,
+                signalId = signal.signalId,
+                basketId = basketId,
+                environment = activeEnv,
+                symbol = symbol,
+                direction = direction,
+                requestedCount = positionCount,
+                openedCount = 0,
+                lotPerPosition = lotSize,
+                maxSlippagePoints = slippage,
+                endpoint = if (activeGateway().isSimulated) "SIMULATION://basket/open" else "POST /api/v1/basket/open",
+                httpStatus = null,
+                lifecycleState = lifecycle,
+                bridgeResponseSummary = lifecycle.label,
+                errorCategory = category.name,
+                errorReason = summary
+            )
+        )
+        _state.update {
+            it.copy(
+                executionLifecycleState = lifecycle,
+                lastExecutionDiagnostic = summary,
+                lastDecisionSummary = "${lifecycle.label}: $summary"
+            )
+        }
     }
 
     /**
      * EMERGENCY CLOSE ALL:
-     * 1. Immediately disarms BOTH DEMO and LIVE authorizations so no new trades can fire.
+     * 1. Immediately disarms BOTH DEMO and LIVE authorizations (and MT5 Bridge) so no new trades can fire.
      * 2. Submits market close instructions to MT5.
      * 3. Independently queries `gateway.fetchOpenPositions()` AFTER closure to verify 0 remaining broker positions.
      * Never reports success without verified zero open broker positions.
@@ -1262,12 +2003,18 @@ class TradingCoordinator(
         val clearedAuths = CoordinatorRuntimeState.defaultAuthorizations()
         val activeBasket = repository.getActiveBasketSnapshot()
 
+        if (!gateway.isSimulated) {
+            syncRemoteBridgeEndpoint(_state.value.activeEnvironment)
+            gateway.disarmExecution()
+        }
+
         // Immediately revoke authorizations before closing
         _state.update {
             it.copy(
                 authorizations = clearedAuths,
                 liveActivationConfirmed = false,
-                engineStatus = EngineStatus.DISARMED
+                engineStatus = EngineStatus.DISARMED,
+                bridgeExecutionStatus = it.bridgeExecutionStatus?.copy(armed = false)
             )
         }
 
@@ -1296,6 +2043,7 @@ class TradingCoordinator(
         }
         val residualPositions = verifyPositionsRes.getOrThrow()
         if (residualPositions.isNotEmpty()) {
+            _state.update { it.copy(synchronizedPositions = residualPositions) }
             val msg = "Emergency Close All incomplete: ${residualPositions.size} open position(s) still present on broker."
             triggerFault(msg)
             notifyServiceState()
@@ -1315,6 +2063,7 @@ class TradingCoordinator(
                 operationalState = opState,
                 authorizations = clearedAuths,
                 profileTelemetries = updatedTelemetries,
+                synchronizedPositions = emptyList(),
                 liveActivationConfirmed = false,
                 lastDecisionSummary = "EMERGENCY CLOSE ALL verified: 0 open MT5 positions remaining. Demo & Live DISARMED."
             )
@@ -1328,6 +2077,10 @@ class TradingCoordinator(
             source = "OPERATOR"
         )
         voiceAssistant?.announceCriticalWarning("Emergency close all confirmed. Zero open positions verified and execution disarmed.")
+        alertDispatcher?.dispatch(
+            AlertEventKind.EMERGENCY_DISARM,
+            "EMERGENCY CLOSE ALL verified (0 open positions); Demo & Live execution DISARMED."
+        )
         return@withLock Result.success(Unit)
     }
 
@@ -1335,6 +2088,52 @@ class TradingCoordinator(
         if (_state.value.connectionMode != ConnectionMode.SIMULATION) return@withLock
         simulatedGateway.applyPriceImpulse(deltaPrice)
         refreshMarketSnapshotInternal(emitStep = false)
+    }
+
+    suspend fun setSimulatedTrendBias(bias: Double) = cycleMutex.withLock {
+        if (_state.value.connectionMode != ConnectionMode.SIMULATION) return@withLock
+        simulatedGateway.simulatedTrendBias = bias
+        _state.update {
+            val label = when {
+                bias > 0.05 -> "Bullish"
+                bias < -0.05 -> "Bearish"
+                else -> "Balanced"
+            }
+            it.copy(lastDecisionSummary = "Simulation drift set to $label (${"%+.2f".format(bias)}/tick)")
+        }
+    }
+
+    suspend fun setSimulatedSpreadSpike(enabled: Boolean) = cycleMutex.withLock {
+        if (_state.value.connectionMode != ConnectionMode.SIMULATION) return@withLock
+        simulatedGateway.simulatedSpreadSpike = enabled
+        simulatedGateway.stepMarket(deltaBid = 0.0, emitNewClosedCandle = false)
+        refreshMarketSnapshotInternal(emitStep = false)
+    }
+
+    suspend fun resetSimulationSession() = cycleMutex.withLock {
+        if (_state.value.connectionMode != ConnectionMode.SIMULATION) return@withLock
+        val env = _state.value.activeEnvironment
+        val currency = _state.value.accountRuntime?.currency ?: "USC"
+        simulatedGateway.resetSession(currency)
+        repository.clearActiveBasket()
+        val clearedAuths = CoordinatorRuntimeState.defaultAuthorizations()
+        val profile = repository.getAccountProfile(env)
+        val report = accountManager.verifyProfile(profile, simulatedGateway)
+        _state.update {
+            it.copy(
+                engineStatus = EngineStatus.DISARMED,
+                operationalState = OperationalState.DISARMED,
+                authorizations = clearedAuths,
+                accountRuntime = report.runtimeInfo,
+                lastVerificationReport = report,
+                activeFaultMessage = null,
+                synchronizedPositions = emptyList(),
+                synchronizedPendingOrders = emptyList(),
+                lastDecisionSummary = "Simulation session reset (${report.runtimeInfo?.balance ?: 0.0} $currency)"
+            )
+        }
+        refreshMarketSnapshotInternal(emitStep = true)
+        notifyServiceState()
     }
 
     private suspend fun closeBasketInternal(
@@ -1427,6 +2226,18 @@ class TradingCoordinator(
             currency = cur.accountRuntime?.currency ?: "USC",
             nextBasketSize = updatedProg.nextBasketSize
         )
+        val currencyLabel = cur.accountRuntime?.currency ?: "USC"
+        if (outcome == BasketOutcome.WIN) {
+            alertDispatcher?.dispatch(
+                AlertEventKind.BASKET_TAKE_PROFIT,
+                "Take-profit hit on ${basket.basketId}: ${"%+.2f".format(closedBasket.netRealizedPnl)} $currencyLabel ($reason)"
+            )
+        } else if (outcome == BasketOutcome.LOSS && !reason.contains("EMERGENCY CLOSE ALL", ignoreCase = true)) {
+            alertDispatcher?.dispatch(
+                AlertEventKind.BASKET_STOP_LOSS,
+                "Stop-loss hit on ${basket.basketId}: ${"%+.2f".format(closedBasket.netRealizedPnl)} $currencyLabel ($reason)"
+            )
+        }
         return true
     }
 
@@ -1493,10 +2304,38 @@ class TradingCoordinator(
     private suspend fun refreshAccountRuntimeSnapshot() {
         val env = _state.value.activeEnvironment
         val profile = repository.getAccountProfile(env)
-        val (pass, token) = repository.getDecryptedCredentials(env)
-        val res = activeGateway().connectAndVerify(profile, pass, token)
-        if (res.isSuccess) {
-            val runtime = res.getOrThrow()
+        val gateway = activeGateway()
+        if (!gateway.isSimulated) {
+            syncRemoteBridgeEndpoint(env)
+        }
+
+        val healthRes = gateway.checkHealth()
+        val execStatusRes = gateway.fetchExecutionStatus()
+        val acctRes = if (!gateway.isSimulated) {
+            val statusCall = gateway.fetchAccountStatus(profile)
+            if (statusCall.isFailure && (statusCall.exceptionOrNull() as? BridgeGatewayException)?.httpStatus == 404) {
+                val (pass, token) = repository.getDecryptedCredentials(env)
+                gateway.connectAndVerify(profile, pass, token)
+            } else {
+                statusCall
+            }
+        } else {
+            val (pass, token) = repository.getDecryptedCredentials(env)
+            gateway.connectAndVerify(profile, pass, token)
+        }
+
+        val execStatus = execStatusRes.getOrNull()
+        val bridgeHealthInfo = healthRes.getOrNull()
+        if (!gateway.isSimulated && execStatus != null && !execStatus.armed && _state.value.isAuthorizedFor(env)) {
+            disarmLocallyOnBridgeDisarm(
+                env = env,
+                reason = "Bridge execution status changed to DISARMED (${execStatus.message ?: "remote disarm"})",
+                nowMs = timeProviderMs()
+            )
+        }
+
+        if (acctRes.isSuccess) {
+            val runtime = acctRes.getOrThrow()
             _state.update { cur ->
                 val prevTel = cur.profileTelemetries[env] ?: ProfileTelemetry(env)
                 val updatedMap = cur.profileTelemetries.toMutableMap().apply {
@@ -1512,6 +2351,8 @@ class TradingCoordinator(
                 cur.copy(
                     accountRuntime = runtime,
                     isConnected = runtime.terminalConnected,
+                    bridgeHealth = bridgeHealthInfo ?: cur.bridgeHealth,
+                    bridgeExecutionStatus = execStatus ?: cur.bridgeExecutionStatus,
                     profileTelemetries = updatedMap
                 )
             }
@@ -1524,10 +2365,57 @@ class TradingCoordinator(
                 cur.copy(
                     accountRuntime = null,
                     isConnected = false,
+                    bridgeHealth = bridgeHealthInfo ?: cur.bridgeHealth,
+                    bridgeExecutionStatus = execStatus ?: cur.bridgeExecutionStatus,
                     profileTelemetries = updatedMap
                 )
             }
         }
+    }
+
+    private suspend fun disarmLocallyOnBridgeDisarm(env: TradingEnvironment, reason: String, nowMs: Long) {
+        val cur = _state.value
+        val disarmedAuth = AccountExecutionAuthorization(
+            environment = env,
+            isAuthorized = false,
+            authorizedIdentity = null,
+            authorizedAtMs = null,
+            lastStatusNote = "DISARMED ($reason)"
+        )
+        val updatedAuths = cur.authorizations.toMutableMap().apply { put(env, disarmedAuth) }
+        val updatedTelemetries = cur.profileTelemetries.toMutableMap().apply {
+            val prev = get(env) ?: ProfileTelemetry(env)
+            put(env, prev.copy(authorization = disarmedAuth))
+        }
+        val nextEngineStatus = if (cur.activeEnvironment == env) EngineStatus.DISARMED else cur.engineStatus
+        val nextOpState = resolveOperationalState(
+            cur.activeEnvironment,
+            nextEngineStatus,
+            updatedAuths,
+            cur.lastVerificationReport,
+            cur.activeFaultMessage,
+            false
+        )
+        _state.update {
+            it.copy(
+                engineStatus = nextEngineStatus,
+                operationalState = nextOpState,
+                liveActivationConfirmed = updatedAuths[TradingEnvironment.LIVE]?.isAuthorized == true,
+                authorizations = updatedAuths,
+                profileTelemetries = updatedTelemetries,
+                bridgeExecutionStatus = it.bridgeExecutionStatus?.copy(armed = false),
+                lastDecisionSummary = reason
+            )
+        }
+        updateHeartbeats(nowMs)
+        notifyServiceState()
+        repository.logEvent(
+            category = LogCategory.ACCOUNT,
+            level = LogLevel.WARNING,
+            message = "${env.name} execution synced to DISARMED",
+            details = reason,
+            source = "BRIDGE"
+        )
     }
 
     private suspend fun forceDisarmOnIdentityChange(reason: String, nowMs: Long) {
@@ -1554,6 +2442,7 @@ class TradingCoordinator(
         updateHeartbeats(nowMs)
         notifyServiceState()
         voiceAssistant?.announceCriticalWarning(reason)
+        alertDispatcher?.dispatch(AlertEventKind.EMERGENCY_DISARM, reason)
     }
 
     private suspend fun evaluateDailyReportInternal(nowMs: Long) {
@@ -1600,6 +2489,7 @@ class TradingCoordinator(
         updateHeartbeats(timeProviderMs())
         notifyServiceState()
         voiceAssistant?.announceCriticalWarning(message)
+        alertDispatcher?.dispatch(AlertEventKind.EMERGENCY_DISARM, "Fault halt emergency disarm: $message")
     }
 
     private fun updateHeartbeats(nowMs: Long) {
@@ -1744,6 +2634,109 @@ class TradingCoordinator(
                 }
             }
         }
+    }
+
+    enum class TrailingRatchetMode(val label: String) {
+        LOCK_BREAKEVEN("Lock Breakeven"),
+        LOCK_HALF_PROFIT("Lock 50% Profit"),
+        TIGHTEN_CUSHION("Tighten Floor")
+    }
+
+    suspend fun applyRiskConfigLive(newConfig: RiskConfig): String = cycleMutex.withLock {
+        val sanitized = newConfig.copy(
+            maxBasketLoss = newConfig.maxBasketLoss.coerceAtLeast(0.5),
+            trailingActivationProfit = newConfig.trailingActivationProfit.coerceAtLeast(1.0),
+            trailingDistance = newConfig.trailingDistance.coerceAtLeast(0.5),
+            adaptiveTpThreshold = newConfig.adaptiveTpThreshold.coerceAtLeast(2.0),
+            maxSpreadPoints = newConfig.maxSpreadPoints.coerceIn(5, 200),
+            maxSlippagePoints = newConfig.maxSlippagePoints.coerceIn(1, 100),
+            maxAggregateLots = newConfig.maxAggregateLots.coerceIn(0.01, 5.0),
+            minMarginLevelPct = newConfig.minMarginLevelPct.coerceAtLeast(100.0),
+            minFreeMargin = newConfig.minFreeMargin.coerceAtLeast(1.0),
+            dailyLossLimit = newConfig.dailyLossLimit.coerceAtLeast(1.0),
+            maxPeakToTroughDrawdown = newConfig.maxPeakToTroughDrawdown.coerceAtLeast(1.0),
+            accountEquityFloor = newConfig.accountEquityFloor.coerceAtLeast(1.0),
+            scanIntervalSeconds = newConfig.scanIntervalSeconds.coerceIn(2, 60)
+        )
+        repository.saveRiskConfig(sanitized)
+
+        val activeBasket = repository.getActiveBasketSnapshot()
+        if (activeBasket != null) {
+            val accountCurrency = _state.value.accountRuntime?.currency ?: sanitized.confirmedCurrency
+            val effMaxLoss = CurrencyConverter.convert(sanitized.maxBasketLoss, sanitized.riskReferenceCurrency, accountCurrency)
+            val effTrailAct = CurrencyConverter.convert(sanitized.trailingActivationProfit, sanitized.riskReferenceCurrency, accountCurrency)
+            val effTrailDist = CurrencyConverter.convert(sanitized.trailingDistance, sanitized.riskReferenceCurrency, accountCurrency)
+            val effAdaptiveTp = CurrencyConverter.convert(sanitized.adaptiveTpThreshold, sanitized.riskReferenceCurrency, accountCurrency)
+
+            // Safety invariant: never loosen an already-locked trailing floor.
+            val nextFloor = if (activeBasket.trailingActivated) {
+                kotlin.math.max(activeBasket.protectedFloor, activeBasket.highWaterProfit - effTrailDist)
+            } else {
+                activeBasket.protectedFloor
+            }
+            val updated = activeBasket.copy(
+                initialStopLoss = effMaxLoss,
+                trailingActivationThreshold = effTrailAct,
+                trailingDistance = effTrailDist,
+                adaptiveTarget = kotlin.math.max(effAdaptiveTp, activeBasket.adaptiveTarget.takeIf { activeBasket.adaptiveExtensionsCount > 0 } ?: effAdaptiveTp),
+                protectedFloor = kotlin.math.round(nextFloor * 100.0) / 100.0
+            )
+            repository.updateActiveBasketState(updated)
+            return@withLock "Saved & applied live to ${updated.basketId} (Stop -${"%.2f".format(effMaxLoss)}, Trail +${"%.2f".format(effTrailAct)}, Dist ${"%.2f".format(effTrailDist)} $accountCurrency)."
+        }
+        return@withLock "Risk protection & trailing floor thresholds saved."
+    }
+
+    suspend fun ratchetTrailingFloor(mode: TrailingRatchetMode): Result<ActiveBasket> = cycleMutex.withLock {
+        val activeBasket = repository.getActiveBasketSnapshot()
+            ?: return@withLock Result.failure(IllegalStateException("No active basket open to ratchet trailing floor."))
+        val netPnl = kotlin.math.round(activeBasket.netPnl * 100.0) / 100.0
+        val accountCurrency = _state.value.accountRuntime?.currency ?: repository.getRiskConfigSnapshot().confirmedCurrency
+        if (netPnl <= 0.0) {
+            return@withLock Result.failure(IllegalStateException("Basket P/L (${"%+.2f".format(netPnl)} $accountCurrency) must be positive before locking profit floor."))
+        }
+
+        val rawCandidate = when (mode) {
+            TrailingRatchetMode.LOCK_BREAKEVEN -> 0.0
+            TrailingRatchetMode.LOCK_HALF_PROFIT -> kotlin.math.round((netPnl * 0.50) * 100.0) / 100.0
+            TrailingRatchetMode.TIGHTEN_CUSHION -> {
+                val tightCushion = (activeBasket.trailingDistance * 0.30).coerceAtLeast(0.5)
+                kotlin.math.round((netPnl - tightCushion) * 100.0) / 100.0
+            }
+        }
+        val cappedCandidate = rawCandidate.coerceAtMost(kotlin.math.round((netPnl - 0.10).coerceAtLeast(0.0) * 100.0) / 100.0)
+        val monotonicFloor = kotlin.math.max(
+            if (activeBasket.trailingActivated) activeBasket.protectedFloor else 0.0,
+            cappedCandidate
+        )
+        if (activeBasket.trailingActivated && monotonicFloor <= activeBasket.protectedFloor) {
+            return@withLock Result.failure(
+                IllegalStateException("Floor already locked at +${"%.2f".format(activeBasket.protectedFloor)} $accountCurrency (cannot loosen).")
+            )
+        }
+
+        val updated = activeBasket.copy(
+            trailingActivated = true,
+            highWaterProfit = kotlin.math.max(activeBasket.highWaterProfit, netPnl),
+            protectedFloor = kotlin.math.round(monotonicFloor * 100.0) / 100.0,
+            status = BasketStatus.TRAILING_ACTIVE
+        )
+        repository.updateActiveBasketState(updated)
+        repository.logEvent(
+            category = LogCategory.RISK,
+            level = LogLevel.INFO,
+            message = "Manual trailing ratchet: ${mode.label}",
+            details = "${updated.basketId} floor locked at +${"%.2f".format(updated.protectedFloor)} $accountCurrency (Net P/L: ${"%+.2f".format(netPnl)})",
+            source = "OPERATOR"
+        )
+        alertDispatcher?.dispatch(
+            AlertEventKind.TRAILING_FLOOR_LOCKED,
+            "Basket ${updated.basketId} floor manually locked at +${"%.2f".format(updated.protectedFloor)} $accountCurrency"
+        )
+        _state.update {
+            it.copy(lastDecisionSummary = "Floor ratcheted (${mode.label}): +${"%.2f".format(updated.protectedFloor)} $accountCurrency")
+        }
+        return@withLock Result.success(updated)
     }
 
     private fun notifyServiceState() {

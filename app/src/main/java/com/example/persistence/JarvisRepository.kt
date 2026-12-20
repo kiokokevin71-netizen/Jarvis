@@ -3,6 +3,10 @@ package com.example.persistence
 import com.example.core.model.AccountMarginMode
 import com.example.core.model.AccountProfile
 import com.example.core.model.ActiveBasket
+import com.example.core.model.AlertDispatchRecord
+import com.example.core.model.AlertEventKind
+import com.example.core.model.AlertFeedbackSettings
+import com.example.core.model.AlertTonePreset
 import com.example.core.model.BasketOutcome
 import com.example.core.model.BasketStatus
 import com.example.core.model.ClosedBasket
@@ -10,6 +14,9 @@ import com.example.core.model.ClosedTrade
 import com.example.core.model.ConnectionMode
 import com.example.core.model.ContinuationState
 import com.example.core.model.DailyReport
+import com.example.core.model.ExecutionAttemptRecord
+import com.example.core.model.ExecutionLifecycleState
+import com.example.core.model.HapticPatternPreset
 import com.example.core.model.LogCategory
 import com.example.core.model.LogLevel
 import com.example.core.model.OpenPosition
@@ -21,6 +28,7 @@ import com.example.core.model.TradingEnvironment
 import com.example.core.model.VoiceAnnouncementRecord
 import com.example.core.model.VoiceEventType
 import com.example.core.model.VoiceSettings
+import com.example.gateway.DEFAULT_TAILSCALE_BRIDGE_URL
 import com.example.security.CredentialCipher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -78,15 +86,39 @@ class JarvisRepository(
     val voiceEvents: Flow<List<VoiceAnnouncementRecord>> =
         dao.observeVoiceEvents().map { list -> list.map { it.toDomain() } }
 
+    val alertFeedbackSettings: Flow<AlertFeedbackSettings> =
+        dao.observeAlertFeedbackSettings().map { it?.toDomain() ?: AlertFeedbackSettings() }
+
+    val alertDispatchEvents: Flow<List<AlertDispatchRecord>> =
+        dao.observeAlertDispatchEvents().map { list -> list.map { it.toDomain() } }
+
+    val executionAttempts: Flow<List<ExecutionAttemptRecord>> =
+        dao.observeExecutionAttempts().map { list -> list.map { it.toDomain() } }
+
+    val autoExecutionEnabled: Flow<Boolean> =
+        dao.observeAppState().map { it?.autoExecutionEnabled ?: true }
+
     val connectionMode: Flow<ConnectionMode> =
         dao.observeAppState().map { state ->
             state?.connectionMode?.let { runCatching { ConnectionMode.valueOf(it) }.getOrNull() }
-                ?: ConnectionMode.SIMULATION
+                ?: ConnectionMode.MT5_BRIDGE
         }
 
-    suspend fun ensureDefaultsInitialized() {
+    suspend fun ensureDefaultsInitialized(forceRealBridgeMode: Boolean = true) {
         TradingEnvironment.entries.forEach { env ->
-            if (dao.getAccountProfile(env.name) == null) {
+            val existing = dao.getAccountProfile(env.name)
+            if (existing == null) {
+                dao.upsertAccountProfile(defaultProfileEntity(env))
+            } else if (
+                env == TradingEnvironment.DEMO &&
+                !existing.isVerified &&
+                existing.encryptedPassword.isEmpty() &&
+                existing.encryptedApiToken.isEmpty() &&
+                existing.broker == "Demo MT5 Broker (Sim)" &&
+                existing.server == "Demo-Server-01" &&
+                existing.login == "12345678"
+            ) {
+                // Scrub previously seeded fake simulation account credentials
                 dao.upsertAccountProfile(defaultProfileEntity(env))
             }
         }
@@ -99,21 +131,28 @@ class JarvisRepository(
         if (dao.getVoiceSettings() == null) {
             dao.upsertVoiceSettings(VoiceSettings().toEntity())
         }
+        if (dao.getAlertFeedbackSettings() == null) {
+            dao.upsertAlertFeedbackSettings(AlertFeedbackSettings().toEntity())
+        }
         if (dao.getAppState() == null) {
             dao.upsertAppState(
                 AppStateEntity(
                     id = 1,
                     activeEnvironment = TradingEnvironment.DEMO.name,
-                    connectionMode = ConnectionMode.SIMULATION.name,
+                    connectionMode = ConnectionMode.MT5_BRIDGE.name,
                     lastReconciliationMs = null,
-                    reconciliationSummary = "Initialized in DEMO mode (DISARMED)"
+                    reconciliationSummary = "Initialized in MT5_BRIDGE mode (DISARMED — awaiting real account connection)"
                 )
             )
         } else {
-            // Mandatory safety rule: Always start in DEMO mode on startup
+            // Mandatory safety rule: Always start in DEMO mode and real MT5_BRIDGE mode in production
             val current = dao.getAppState()!!
-            if (current.activeEnvironment != TradingEnvironment.DEMO.name) {
-                dao.upsertAppState(current.copy(activeEnvironment = TradingEnvironment.DEMO.name))
+            val updated = current.copy(
+                activeEnvironment = TradingEnvironment.DEMO.name,
+                connectionMode = if (forceRealBridgeMode) ConnectionMode.MT5_BRIDGE.name else current.connectionMode
+            )
+            if (updated != current) {
+                dao.upsertAppState(updated)
             }
         }
     }
@@ -148,7 +187,9 @@ class JarvisRepository(
         val credentialsChanged = existing.login != login.trim() ||
             existing.server != server.trim() ||
             existing.broker != broker.trim() ||
-            !newPasswordPlaintext.isNullOrBlank()
+            existing.bridgeUrl != bridgeUrl.trim() ||
+            !newPasswordPlaintext.isNullOrBlank() ||
+            !newApiTokenPlaintext.isNullOrBlank()
 
         dao.upsertAccountProfile(
             existing.copy(
@@ -272,6 +313,11 @@ class JarvisRepository(
         dao.upsertOpenPositions(basket.positions.map { it.toEntity() })
     }
 
+    suspend fun clearActiveBasket() {
+        dao.deleteAllOpenPositions()
+        dao.deleteActiveBasket()
+    }
+
     suspend fun isSignalAlreadyProcessed(signalId: String): Boolean {
         return dao.isSignalProcessed(signalId)
     }
@@ -338,8 +384,8 @@ class JarvisRepository(
     }
 
     suspend fun getConnectionModeSnapshot(): ConnectionMode {
-        val raw = dao.getAppState()?.connectionMode ?: return ConnectionMode.SIMULATION
-        return runCatching { ConnectionMode.valueOf(raw) }.getOrDefault(ConnectionMode.SIMULATION)
+        val raw = dao.getAppState()?.connectionMode ?: return ConnectionMode.MT5_BRIDGE
+        return runCatching { ConnectionMode.valueOf(raw) }.getOrDefault(ConnectionMode.MT5_BRIDGE)
     }
 
     suspend fun setConnectionMode(mode: ConnectionMode) {
@@ -351,10 +397,30 @@ class JarvisRepository(
         )
     }
 
+    suspend fun getAutoExecutionEnabledSnapshot(): Boolean {
+        return dao.getAppState()?.autoExecutionEnabled ?: true
+    }
+
+    suspend fun setAutoExecutionEnabled(enabled: Boolean) {
+        val current = dao.getAppState()
+        dao.upsertAppState(
+            (current ?: AppStateEntity(1, TradingEnvironment.DEMO.name, ConnectionMode.MT5_BRIDGE.name, null, "", enabled))
+                .copy(autoExecutionEnabled = enabled)
+        )
+    }
+
+    suspend fun recordExecutionAttempt(record: ExecutionAttemptRecord) {
+        dao.insertExecutionAttempt(record.toEntity())
+    }
+
+    suspend fun hasSuccessfulOrInFlightExecution(signalId: String, basketId: String): Boolean {
+        return dao.hasSuccessfulOrInFlightExecution(signalId, basketId)
+    }
+
     suspend fun setActiveEnvironmentPersisted(env: TradingEnvironment, summary: String) {
         val current = dao.getAppState()
         dao.upsertAppState(
-            (current ?: AppStateEntity(1, env.name, ConnectionMode.SIMULATION.name, null, summary)).copy(
+            (current ?: AppStateEntity(1, env.name, ConnectionMode.MT5_BRIDGE.name, null, summary)).copy(
                 activeEnvironment = env.name,
                 lastReconciliationMs = System.currentTimeMillis(),
                 reconciliationSummary = summary
@@ -396,6 +462,28 @@ class JarvisRepository(
         )
     }
 
+    suspend fun getAlertFeedbackSettingsSnapshot(): AlertFeedbackSettings {
+        return dao.getAlertFeedbackSettings()?.toDomain() ?: AlertFeedbackSettings()
+    }
+
+    suspend fun saveAlertFeedbackSettings(settings: AlertFeedbackSettings) {
+        dao.upsertAlertFeedbackSettings(settings.toEntity())
+    }
+
+    suspend fun recordAlertDispatchEvent(record: AlertDispatchRecord) {
+        dao.insertAlertDispatchEvent(
+            AlertDispatchEntity(
+                timestampMs = record.timestampMs,
+                eventKind = record.eventKind.name,
+                summary = record.summary,
+                audioPlayed = record.audioPlayed,
+                hapticTriggered = record.hapticTriggered,
+                tonePreset = record.tonePreset.name,
+                hapticPreset = record.hapticPreset.name
+            )
+        )
+    }
+
     suspend fun logEvent(
         category: LogCategory,
         level: LogLevel,
@@ -418,19 +506,19 @@ class JarvisRepository(
     private fun defaultProfile(env: TradingEnvironment): AccountProfile = when (env) {
         TradingEnvironment.DEMO -> AccountProfile(
             environment = TradingEnvironment.DEMO,
-            broker = "Demo MT5 Broker (Sim)",
-            server = "Demo-Server-01",
-            login = "12345678",
+            broker = "",
+            server = "",
+            login = "",
             hasStoredPassword = false,
             hasStoredApiToken = false,
-            bridgeUrl = "http://10.0.2.2:8000",
+            bridgeUrl = DEFAULT_TAILSCALE_BRIDGE_URL,
             accountType = "Hedging Demo",
-            currency = "USC",
+            currency = "USD",
             displayCurrency = "USD",
             isVerified = false,
             lastVerifiedMs = null,
             marginMode = AccountMarginMode.HEDGING,
-            lastError = "Verification required"
+            lastError = "Enter broker, server, login & API token to connect via MT5 Bridge"
         )
         TradingEnvironment.LIVE -> AccountProfile(
             environment = TradingEnvironment.LIVE,
@@ -802,5 +890,99 @@ class JarvisRepository(
         eventType = runCatching { VoiceEventType.valueOf(eventType) }.getOrDefault(VoiceEventType.CRITICAL_WARNING),
         spokenText = spokenText,
         deliveredViaTts = deliveredViaTts
+    )
+
+    private fun AlertFeedbackSettingsEntity.toDomain() = AlertFeedbackSettings(
+        audioAlertsEnabled = audioAlertsEnabled,
+        hapticFeedbackEnabled = hapticFeedbackEnabled,
+        respectSystemSilentMode = respectSystemSilentMode,
+        overrideSilentForCritical = overrideSilentForCritical,
+        alertVolumePct = alertVolumePct,
+        hapticIntensityPct = hapticIntensityPct,
+        alertTakeProfitHit = alertTakeProfitHit,
+        takeProfitTone = runCatching { AlertTonePreset.valueOf(takeProfitTone) }.getOrDefault(AlertTonePreset.TACTICAL_CHIME),
+        takeProfitHaptic = runCatching { HapticPatternPreset.valueOf(takeProfitHaptic) }.getOrDefault(HapticPatternPreset.DOUBLE_TAP),
+        alertMarginWarning = alertMarginWarning,
+        marginWarningTone = runCatching { AlertTonePreset.valueOf(marginWarningTone) }.getOrDefault(AlertTonePreset.DOUBLE_PULSE),
+        marginWarningHaptic = runCatching { HapticPatternPreset.valueOf(marginWarningHaptic) }.getOrDefault(HapticPatternPreset.TRIPLE_BURST),
+        alertEmergencyDisarm = alertEmergencyDisarm,
+        emergencyDisarmTone = runCatching { AlertTonePreset.valueOf(emergencyDisarmTone) }.getOrDefault(AlertTonePreset.URGENT_SIREN),
+        emergencyDisarmHaptic = runCatching { HapticPatternPreset.valueOf(emergencyDisarmHaptic) }.getOrDefault(HapticPatternPreset.CRITICAL_SOS),
+        alertTrailingAndExecution = alertTrailingAndExecution,
+        executionTone = runCatching { AlertTonePreset.valueOf(executionTone) }.getOrDefault(AlertTonePreset.SONAR_PING),
+        executionHaptic = runCatching { HapticPatternPreset.valueOf(executionHaptic) }.getOrDefault(HapticPatternPreset.SOFT_PULSE)
+    )
+
+    private fun AlertFeedbackSettings.toEntity() = AlertFeedbackSettingsEntity(
+        id = 1,
+        audioAlertsEnabled = audioAlertsEnabled,
+        hapticFeedbackEnabled = hapticFeedbackEnabled,
+        respectSystemSilentMode = respectSystemSilentMode,
+        overrideSilentForCritical = overrideSilentForCritical,
+        alertVolumePct = alertVolumePct,
+        hapticIntensityPct = hapticIntensityPct,
+        alertTakeProfitHit = alertTakeProfitHit,
+        takeProfitTone = takeProfitTone.name,
+        takeProfitHaptic = takeProfitHaptic.name,
+        alertMarginWarning = alertMarginWarning,
+        marginWarningTone = marginWarningTone.name,
+        marginWarningHaptic = marginWarningHaptic.name,
+        alertEmergencyDisarm = alertEmergencyDisarm,
+        emergencyDisarmTone = emergencyDisarmTone.name,
+        emergencyDisarmHaptic = emergencyDisarmHaptic.name,
+        alertTrailingAndExecution = alertTrailingAndExecution,
+        executionTone = executionTone.name,
+        executionHaptic = executionHaptic.name
+    )
+
+    private fun AlertDispatchEntity.toDomain() = AlertDispatchRecord(
+        id = id,
+        timestampMs = timestampMs,
+        eventKind = runCatching { AlertEventKind.valueOf(eventKind) }.getOrDefault(AlertEventKind.EMERGENCY_DISARM),
+        summary = summary,
+        audioPlayed = audioPlayed,
+        hapticTriggered = hapticTriggered,
+        tonePreset = runCatching { AlertTonePreset.valueOf(tonePreset) }.getOrDefault(AlertTonePreset.TACTICAL_CHIME),
+        hapticPreset = runCatching { HapticPatternPreset.valueOf(hapticPreset) }.getOrDefault(HapticPatternPreset.DOUBLE_TAP)
+    )
+
+    private fun ExecutionAttemptEntity.toDomain() = ExecutionAttemptRecord(
+        id = id,
+        timestampMs = timestampMs,
+        signalId = signalId,
+        basketId = basketId,
+        environment = runCatching { TradingEnvironment.valueOf(environment) }.getOrDefault(TradingEnvironment.DEMO),
+        symbol = symbol,
+        direction = runCatching { TradeDirection.valueOf(direction) }.getOrDefault(TradeDirection.BUY),
+        requestedCount = requestedCount,
+        openedCount = openedCount,
+        lotPerPosition = lotPerPosition,
+        maxSlippagePoints = maxSlippagePoints,
+        endpoint = endpoint,
+        httpStatus = httpStatus,
+        lifecycleState = runCatching { ExecutionLifecycleState.valueOf(lifecycleState) }.getOrDefault(ExecutionLifecycleState.FAILED),
+        bridgeResponseSummary = bridgeResponseSummary,
+        errorCategory = errorCategory,
+        errorReason = errorReason
+    )
+
+    private fun ExecutionAttemptRecord.toEntity() = ExecutionAttemptEntity(
+        id = id,
+        timestampMs = timestampMs,
+        signalId = signalId,
+        basketId = basketId,
+        environment = environment.name,
+        symbol = symbol,
+        direction = direction.name,
+        requestedCount = requestedCount,
+        openedCount = openedCount,
+        lotPerPosition = lotPerPosition,
+        maxSlippagePoints = maxSlippagePoints,
+        endpoint = endpoint,
+        httpStatus = httpStatus,
+        lifecycleState = lifecycleState.name,
+        bridgeResponseSummary = bridgeResponseSummary,
+        errorCategory = errorCategory,
+        errorReason = errorReason
     )
 }

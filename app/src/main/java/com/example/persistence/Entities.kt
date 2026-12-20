@@ -156,7 +156,8 @@ data class AppStateEntity(
     val activeEnvironment: String,
     val connectionMode: String,
     val lastReconciliationMs: Long?,
-    val reconciliationSummary: String
+    val reconciliationSummary: String,
+    val autoExecutionEnabled: Boolean = true
 )
 
 @Entity(tableName = "daily_reports")
@@ -216,4 +217,60 @@ data class VoiceEventEntity(
     val eventType: String,
     val spokenText: String,
     val deliveredViaTts: Boolean
+)
+
+@Entity(tableName = "alert_feedback_settings")
+data class AlertFeedbackSettingsEntity(
+    @PrimaryKey val id: Int = 1,
+    val audioAlertsEnabled: Boolean,
+    val hapticFeedbackEnabled: Boolean,
+    val respectSystemSilentMode: Boolean,
+    val overrideSilentForCritical: Boolean,
+    val alertVolumePct: Int,
+    val hapticIntensityPct: Int,
+    val alertTakeProfitHit: Boolean,
+    val takeProfitTone: String,
+    val takeProfitHaptic: String,
+    val alertMarginWarning: Boolean,
+    val marginWarningTone: String,
+    val marginWarningHaptic: String,
+    val alertEmergencyDisarm: Boolean,
+    val emergencyDisarmTone: String,
+    val emergencyDisarmHaptic: String,
+    val alertTrailingAndExecution: Boolean,
+    val executionTone: String,
+    val executionHaptic: String
+)
+
+@Entity(tableName = "alert_dispatch_events")
+data class AlertDispatchEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampMs: Long,
+    val eventKind: String,
+    val summary: String,
+    val audioPlayed: Boolean,
+    val hapticTriggered: Boolean,
+    val tonePreset: String,
+    val hapticPreset: String
+)
+
+@Entity(tableName = "execution_attempts")
+data class ExecutionAttemptEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampMs: Long,
+    val signalId: String,
+    val basketId: String,
+    val environment: String,
+    val symbol: String,
+    val direction: String,
+    val requestedCount: Int,
+    val openedCount: Int,
+    val lotPerPosition: Double,
+    val maxSlippagePoints: Int,
+    val endpoint: String,
+    val httpStatus: Int?,
+    val lifecycleState: String,
+    val bridgeResponseSummary: String,
+    val errorCategory: String?,
+    val errorReason: String?
 )

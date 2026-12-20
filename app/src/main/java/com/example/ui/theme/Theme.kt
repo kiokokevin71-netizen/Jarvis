@@ -33,8 +33,8 @@ private val JarvisDarkColorScheme = darkColorScheme(
 
 private val JarvisShapes = Shapes(
     small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp)
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp)
 )
 
 @Composable

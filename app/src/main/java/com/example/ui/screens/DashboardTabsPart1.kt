@@ -21,11 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Dangerous
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -39,19 +34,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.model.ConnectionMode
 import com.example.core.model.EngineStatus
+import com.example.core.model.ExecutionLifecycleState
 import com.example.core.model.Timeframe
 import com.example.core.model.TradeDirection
-import com.example.engine.CurrencyConverter
+import com.example.engine.TradingCoordinator.TrailingRatchetMode
 import com.example.security.CredentialMasking
 import com.example.ui.JarvisUiState
-import com.example.ui.components.AnimatedEngineWaveform
-import com.example.ui.components.BasketProgressionChain
+import com.example.ui.components.ActivePositionsSnapshotCard
 import com.example.ui.components.CandlestickChartCard
-import com.example.ui.components.EquityCurveCanvas
 import com.example.ui.components.GateBadgeRow
 import com.example.ui.components.JarvisPanelCard
 import com.example.ui.components.KeyValueRow
@@ -80,7 +73,14 @@ fun OverviewTab(
     onDisarmEngine: () -> Unit,
     onEmergencyCloseAll: () -> Unit,
     onSelectTimeframe: (Timeframe) -> Unit,
-    onManualScan: () -> Unit
+    onManualScan: () -> Unit,
+    onToggleAutoExecution: (Boolean) -> Unit = {},
+    onExecuteAcceptedSignal: () -> Unit = {},
+    onCancelPendingSignal: () -> Unit = {},
+    onToggleSimulationMode: (Boolean) -> Unit = {},
+    onRatchetFloor: (TrailingRatchetMode) -> Unit = {},
+    onOpenRiskManagement: () -> Unit = {},
+    onOpenBasketManager: () -> Unit = {}
 ) {
     val runtime = uiState.runtime
     val account = runtime.accountRuntime
@@ -97,9 +97,24 @@ fun OverviewTab(
     } else {
         CredentialMasking.maskLogin(account?.login ?: profile?.login ?: "")
     }
+    val liveFloatingPnl = basket?.netPnl ?: runtime.synchronizedPositions.sumOf { it.netPnl }
+    val resolvedSymbol = account?.resolvedGoldSymbol ?: runtime.latestQuote?.symbol ?: "XAUUSD"
+    val isSim = runtime.connectionMode == ConnectionMode.SIMULATION
+    val chartFeedBadge = when {
+        isSim && runtime.latestQuote != null -> "Simulated Live"
+        runtime.isConnected && runtime.latestQuote != null -> "Real-Time"
+        runtime.latestQuote != null -> "Cached"
+        else -> "Awaiting Feed"
+    }
+    val chartFeedColor = when {
+        isSim && runtime.latestQuote != null -> GoldAmber
+        runtime.isConnected && runtime.latestQuote != null -> ProfitEmerald
+        runtime.latestQuote != null -> GoldAmber
+        else -> TextMuted
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWide = maxWidth >= 820.dp
+        val isWide = maxWidth >= 700.dp
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -107,67 +122,175 @@ fun OverviewTab(
                 .testTag("overview_lazy_list"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Section 1: Exact Hero Equity & Floating P/L + 3 Mini Spark Cards
+            item {
+                MonolithAccountHeroBand(
+                    uiState = uiState,
+                    loginText = loginText,
+                    currency = currency,
+                    displayCurrency = displayCurrency,
+                    liveFloatingPnl = liveFloatingPnl
+                )
+            }
+
+            // Section 1b: Dedicated XAUUSD Live Price Feed Strip (defaults to 0.00 until MT5 Bridge connects, or 1-tap Sim)
+            item {
+                MonolithLivePriceFeedCard(
+                    uiState = uiState,
+                    resolvedSymbol = resolvedSymbol,
+                    onToggleSimulationMode = onToggleSimulationMode
+                )
+            }
+
+            // Section 2: Exact Middle Split (Left 7-Day Activity Tubes & Equity | Right Risk Hourglass + Active Strategy Sparkles)
             if (isWide) {
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
+                        Box(modifier = Modifier.weight(1.38f)) {
+                            MonolithDailyActivityCard(
+                                uiState = uiState,
+                                currency = currency,
+                                displayCurrency = displayCurrency,
+                                liveFloatingPnl = liveFloatingPnl
+                            )
+                        }
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            AccountOverviewCard(uiState, loginText, currency, displayCurrency)
-                            KeyMetricsOverviewCard(perf, uiState.progression, currency, displayCurrency)
-                        }
-                        Column(
-                            modifier = Modifier.weight(1.75f),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CandlestickChartCard(
-                                symbol = runtime.latestQuote?.symbol ?: "XAUUSD",
-                                chartSeries = runtime.chartSeries,
-                                latestBid = runtime.latestQuote?.bid,
-                                onSelectTimeframe = onSelectTimeframe
+                            MonolithGlobalRiskCard(
+                                uiState = uiState,
+                                currency = currency,
+                                displayCurrency = displayCurrency,
+                                liveFloatingPnl = liveFloatingPnl,
+                                isArmed = isArmed,
+                                onEmergencyCloseAll = onEmergencyCloseAll,
+                                onRatchetFloor = onRatchetFloor,
+                                onOpenRiskManagement = onOpenRiskManagement
                             )
-                            OverviewEquityCurveCard(perf, currency, displayCurrency)
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    ProgressionOverviewCard(uiState)
-                                }
-                                Box(modifier = Modifier.weight(1f)) {
-                                    RiskStatusOverviewCard(uiState)
-                                }
-                            }
-                        }
-                        Column(
-                            modifier = Modifier.weight(1.1f),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            TradingEngineControlCard(isArmed, runtime.operationalState.label, runtime.engineStatus, runtime.lastDecisionSummary, onArmEngine, onDisarmEngine, onManualScan)
-                            CurrentBasketOverviewCard(basket, currency, displayCurrency, onEmergencyCloseAll)
+                            MonolithActiveStrategyCard(
+                                uiState = uiState,
+                                isArmed = isArmed,
+                                currency = currency,
+                                liveFloatingPnl = liveFloatingPnl,
+                                onArmEngine = onArmEngine,
+                                onDisarmEngine = onDisarmEngine,
+                                onManualScan = onManualScan,
+                                onToggleAutoExecution = onToggleAutoExecution,
+                                onExecuteAcceptedSignal = onExecuteAcceptedSignal,
+                                onCancelPendingSignal = onCancelPendingSignal
+                            )
                         }
                     }
                 }
             } else {
-                item { TradingEngineControlCard(isArmed, runtime.operationalState.label, runtime.engineStatus, runtime.lastDecisionSummary, onArmEngine, onDisarmEngine, onManualScan) }
-                item { CurrentBasketOverviewCard(basket, currency, displayCurrency, onEmergencyCloseAll) }
                 item {
-                    CandlestickChartCard(
-                        symbol = runtime.latestQuote?.symbol ?: "XAUUSD",
-                        chartSeries = runtime.chartSeries,
-                        latestBid = runtime.latestQuote?.bid,
-                        onSelectTimeframe = onSelectTimeframe
+                    MonolithDailyActivityCard(
+                        uiState = uiState,
+                        currency = currency,
+                        displayCurrency = displayCurrency,
+                        liveFloatingPnl = liveFloatingPnl
                     )
                 }
-                item { OverviewEquityCurveCard(perf, currency, displayCurrency) }
-                item { AccountOverviewCard(uiState, loginText, currency, displayCurrency) }
-                item { ProgressionOverviewCard(uiState) }
-                item { KeyMetricsOverviewCard(perf, uiState.progression, currency, displayCurrency) }
-                item { RiskStatusOverviewCard(uiState) }
+                item {
+                    MonolithGlobalRiskCard(
+                        uiState = uiState,
+                        currency = currency,
+                        displayCurrency = displayCurrency,
+                        liveFloatingPnl = liveFloatingPnl,
+                        isArmed = isArmed,
+                        onEmergencyCloseAll = onEmergencyCloseAll,
+                        onRatchetFloor = onRatchetFloor,
+                        onOpenRiskManagement = onOpenRiskManagement
+                    )
+                }
+                item {
+                    MonolithActiveStrategyCard(
+                        uiState = uiState,
+                        isArmed = isArmed,
+                        currency = currency,
+                        liveFloatingPnl = liveFloatingPnl,
+                        onArmEngine = onArmEngine,
+                        onDisarmEngine = onDisarmEngine,
+                        onManualScan = onManualScan,
+                        onToggleAutoExecution = onToggleAutoExecution,
+                        onExecuteAcceptedSignal = onExecuteAcceptedSignal,
+                        onCancelPendingSignal = onCancelPendingSignal
+                    )
+                }
             }
 
-            // Bottom summary strip (Market Intelligence + Indicators + Recent Activity)
+            // Section 2b: Active Trade Positions Snapshot Card (real MT5 open tickets)
+            item {
+                ActivePositionsSnapshotCard(
+                    positions = basket?.positions ?: runtime.synchronizedPositions,
+                    currency = currency,
+                    liveFloatingPnl = liveFloatingPnl,
+                    onOpenBasketManager = onOpenBasketManager
+                )
+            }
+
+            // Section 3: Exact Multi-Agent Decision Layer (4 Frosted Agent Cards with Recessed Stat Wells)
+            item {
+                MonolithMultiAgentLayer(
+                    uiState = uiState,
+                    currency = currency,
+                    liveFloatingPnl = liveFloatingPnl
+                )
+            }
+
+            // Section 4: Live Gold Candlestick Chart & Real-Time MT5 Bridge Connection Matrix
+            if (isWide) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(modifier = Modifier.weight(1.48f)) {
+                            CandlestickChartCard(
+                                symbol = resolvedSymbol,
+                                chartSeries = runtime.chartSeries,
+                                latestBid = runtime.latestQuote?.bid,
+                                onSelectTimeframe = onSelectTimeframe,
+                                feedBadgeText = chartFeedBadge,
+                                feedBadgeColor = chartFeedColor
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            ConnectionStatusOrbitalCard(
+                                uiState = uiState,
+                                loginText = loginText,
+                                isArmed = isArmed
+                            )
+                        }
+                    }
+                }
+            } else {
+                item {
+                    CandlestickChartCard(
+                        symbol = resolvedSymbol,
+                        chartSeries = runtime.chartSeries,
+                        latestBid = runtime.latestQuote?.bid,
+                        onSelectTimeframe = onSelectTimeframe,
+                        feedBadgeText = chartFeedBadge,
+                        feedBadgeColor = chartFeedColor
+                    )
+                }
+                item {
+                    ConnectionStatusOrbitalCard(
+                        uiState = uiState,
+                        loginText = loginText,
+                        isArmed = isArmed
+                    )
+                }
+            }
+
+            // Section 5: Market Intelligence, Live M1 Indicators & Execution Ledger
             item {
                 if (isWide) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -188,318 +311,6 @@ fun OverviewTab(
 }
 
 @Composable
-private fun OverviewEquityCurveCard(
-    perf: com.example.core.model.PerformanceSummary,
-    currency: String,
-    displayCurrency: String
-) {
-    JarvisPanelCard(
-        modifier = Modifier.testTag("overview_equity_curve_card"),
-        borderColor = if (perf.netProfit >= 0) ProfitEmerald.copy(alpha = 0.55f) else LossCrimson.copy(alpha = 0.55f)
-    ) {
-        PanelHeader(
-            title = "Equity Curve ($currency)",
-            accent = if (perf.netProfit >= 0) ProfitEmerald else LossCrimson,
-            trailing = {
-                StatusPill(
-                    text = CurrencyConverter.formatAmountWithEquivalent(perf.netProfit, currency, displayCurrency),
-                    color = if (perf.netProfit >= 0) ProfitEmerald else LossCrimson
-                )
-            }
-        )
-        Spacer(Modifier.height(8.dp))
-        EquityCurveCanvas(points = perf.equityCurve)
-    }
-}
-
-@Composable
-private fun AccountOverviewCard(
-    uiState: JarvisUiState,
-    loginText: String,
-    currency: String,
-    displayCurrency: String
-) {
-    val runtime = uiState.runtime
-    val account = runtime.accountRuntime
-    val profile = uiState.profiles[runtime.activeEnvironment]
-    val basket = uiState.activeBasket
-    val floating = basket?.netPnl ?: 0.0
-    val fxQuote = CurrencyConverter.quote(currency, displayCurrency)
-
-    JarvisPanelCard {
-        PanelHeader(
-            title = "Account Overview",
-            trailing = {
-                StatusPill(
-                    text = runtime.activeEnvironment.name,
-                    color = if (runtime.activeEnvironment.name == "LIVE") GoldAmber else ProfitEmerald
-                )
-            }
-        )
-        Spacer(Modifier.height(8.dp))
-        KeyValueRow("Broker", (account?.broker ?: profile?.broker).orEmpty().ifBlank { "Unconfigured" })
-        KeyValueRow("Server", (account?.server ?: profile?.server).orEmpty().ifBlank { "-" })
-        KeyValueRow("Login", loginText)
-        KeyValueRow("Broker Currency", currency, JarvisCyan)
-        if (currency != displayCurrency) {
-            KeyValueRow("Display Currency", "$displayCurrency (${fxQuote.source})", ElectricBlue)
-        }
-        KeyValueRow(
-            "Balance",
-            account?.let { CurrencyConverter.formatAmountWithEquivalent(it.balance, currency, displayCurrency) } ?: "Unverified"
-        )
-        KeyValueRow(
-            "Equity",
-            account?.let { CurrencyConverter.formatAmountWithEquivalent(it.equity, currency, displayCurrency) } ?: "Unverified"
-        )
-        KeyValueRow(
-            "Floating P/L",
-            CurrencyConverter.formatAmountWithEquivalent(floating, currency, displayCurrency),
-            if (floating >= 0) ProfitEmerald else LossCrimson
-        )
-        KeyValueRow(
-            "Daily Realized P/L",
-            CurrencyConverter.formatAmountWithEquivalent(uiState.dailyRealizedPnl, currency, displayCurrency),
-            if (uiState.dailyRealizedPnl >= 0) ProfitEmerald else LossCrimson
-        )
-        KeyValueRow(
-            "Open Exposure",
-            basket?.let { "%.2f Lots (%d pos)".format(it.aggregateLots, it.positionCount) } ?: "0.00 Lots"
-        )
-        KeyValueRow("Active Basket", basket?.basketId ?: "None", JarvisCyan)
-        KeyValueRow(
-            "Direction",
-            basket?.direction?.name ?: "STANDBY",
-            when (basket?.direction) {
-                TradeDirection.BUY -> ProfitEmerald
-                TradeDirection.SELL -> LossCrimson
-                null -> TextSecondary
-            }
-        )
-        KeyValueRow(
-            "Market Condition",
-            runtime.latestSignal?.m1Snapshot?.regime?.label ?: "Scanning..."
-        )
-        KeyValueRow(
-            "Operational State",
-            runtime.operationalState.label,
-            if (runtime.isAuthorizedFor(runtime.activeEnvironment)) ProfitBright else GoldAmber
-        )
-    }
-}
-
-@Composable
-private fun TradingEngineControlCard(
-    isArmed: Boolean,
-    operationalLabel: String,
-    status: EngineStatus,
-    lastDecision: String,
-    onArmEngine: () -> Unit,
-    onDisarmEngine: () -> Unit,
-    onManualScan: () -> Unit
-) {
-    val statusColor = when (status) {
-        EngineStatus.ARMED_ACTIVE, EngineStatus.ARMED_IDLE -> ProfitBright
-        EngineStatus.FAULT_HALTED -> LossCrimson
-        EngineStatus.DISARMED -> GoldAmber
-    }
-    JarvisPanelCard(borderColor = if (isArmed) ProfitEmerald else PanelBorder) {
-        PanelHeader(
-            title = "Trading Engine",
-            accent = statusColor,
-            trailing = { StatusPill(text = operationalLabel, color = statusColor) }
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = if (isArmed) operationalLabel else "DISARMED (SAFE STANDBY)",
-            style = MaterialTheme.typography.titleMedium,
-            color = statusColor,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(Modifier.height(6.dp))
-        AnimatedEngineWaveform(isArmed = isArmed)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "Last Decision: $lastDecision",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (isArmed) {
-                Button(
-                    onClick = onDisarmEngine,
-                    colors = ButtonDefaults.buttonColors(containerColor = GoldAmber, contentColor = ObsidianBg),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("disarm_engine_button")
-                ) {
-                    Icon(Icons.Filled.Stop, contentDescription = "Disarm engine", modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Disarm", fontWeight = FontWeight.Bold)
-                }
-            } else {
-                Button(
-                    onClick = onArmEngine,
-                    colors = ButtonDefaults.buttonColors(containerColor = ProfitEmerald, contentColor = ObsidianBg),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("arm_engine_button")
-                ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = "Authorize auto execution", modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Authorize Auto Exec", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            OutlinedButton(
-                onClick = onManualScan,
-                border = BorderStroke(1.dp, JarvisCyan),
-                modifier = Modifier.testTag("manual_scan_button")
-            ) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Run scan cycle", tint = JarvisCyan, modifier = Modifier.size(16.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun CurrentBasketOverviewCard(
-    basket: com.example.core.model.ActiveBasket?,
-    currency: String,
-    displayCurrency: String,
-    onEmergencyCloseAll: () -> Unit
-) {
-    JarvisPanelCard(
-        modifier = Modifier.testTag("overview_basket_status_card"),
-        borderColor = if (basket != null) JarvisCyan else PanelBorder
-    ) {
-        PanelHeader(
-            title = "Basket Status",
-            trailing = {
-                StatusPill(
-                    text = basket?.let { "${it.basketId} • ${it.status.label}" } ?: "STANDBY (0 OPEN)",
-                    color = if (basket != null) JarvisCyan else TextMuted
-                )
-            }
-        )
-        Spacer(Modifier.height(8.dp))
-        if (basket == null) {
-            Text(
-                text = "No active Gold basket. Next basket size is governed by adaptive progression.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary
-            )
-        } else {
-            KeyValueRow("Positions / Lots", "${basket.positionCount} | ${"%.2f".format(basket.aggregateLots)}")
-            KeyValueRow(
-                "Direction",
-                basket.direction.name,
-                if (basket.direction == TradeDirection.BUY) ProfitEmerald else LossCrimson
-            )
-            KeyValueRow(
-                "Net Floating P/L",
-                CurrencyConverter.formatAmountWithEquivalent(basket.netPnl, currency, displayCurrency),
-                if (basket.netPnl >= 0) ProfitEmerald else LossCrimson
-            )
-            KeyValueRow("High-Water Profit", "${"%+.2f".format(basket.highWaterProfit)} $currency", JarvisCyan)
-            KeyValueRow(
-                "Protected Floor",
-                if (basket.trailingActivated) "${"%+.2f".format(basket.protectedFloor)} $currency" else "Trailing Armed @ +${"%.2f".format(basket.trailingActivationThreshold)}",
-                if (basket.trailingActivated) ProfitBright else TextSecondary
-            )
-            KeyValueRow("Initial Stop", "-${"%.2f".format(basket.initialStopLoss)} $currency", LossCrimson)
-            KeyValueRow("Adaptive Target", "+${"%.2f".format(basket.adaptiveTarget)} $currency", GoldAmber)
-        }
-        Spacer(Modifier.height(10.dp))
-        Button(
-            onClick = onEmergencyCloseAll,
-            colors = ButtonDefaults.buttonColors(containerColor = LossCrimson, contentColor = TextPrimary),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("emergency_close_all_button")
-        ) {
-            Icon(Icons.Filled.Dangerous, contentDescription = "Emergency close all", modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Emergency Close All", fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-@Composable
-private fun ProgressionOverviewCard(uiState: JarvisUiState) {
-    val prog = uiState.progression
-    JarvisPanelCard {
-        PanelHeader(title = "Basket Progression")
-        Spacer(Modifier.height(10.dp))
-        BasketProgressionChain(nodes = prog.historyNodes, nextBasketSize = prog.nextBasketSize)
-        Spacer(Modifier.height(8.dp))
-        KeyValueRow("Current Basket Size", "${prog.nextBasketSize} positions (${"%.2f".format(prog.nextBasketSize * uiState.riskConfig.lotPerPosition)} lots)")
-        KeyValueRow("Consecutive Wins", "${prog.consecutiveWins} (Recovery step ${prog.progressionWinCounter}/2)", ProfitEmerald)
-        KeyValueRow("Consecutive Losses", "${prog.consecutiveLosses}", if (prog.consecutiveLosses > 0) LossCrimson else TextSecondary)
-    }
-}
-
-@Composable
-private fun KeyMetricsOverviewCard(
-    perf: com.example.core.model.PerformanceSummary,
-    prog: com.example.core.model.ProgressionState,
-    currency: String,
-    displayCurrency: String
-) {
-    JarvisPanelCard {
-        PanelHeader(title = "Performance Snapshot", accent = GoldAmber)
-        Spacer(Modifier.height(8.dp))
-        KeyValueRow("Total Baskets", perf.totalBaskets.toString())
-        KeyValueRow("Win Rate", "${"%.1f".format(perf.winRatePct)}%", JarvisCyan)
-        KeyValueRow(
-            "Net Realized Profit",
-            CurrencyConverter.formatAmountWithEquivalent(perf.netProfit, currency, displayCurrency),
-            if (perf.netProfit >= 0) ProfitEmerald else LossCrimson
-        )
-        KeyValueRow("Profit Factor", "${"%.2f".format(perf.profitFactor)}")
-        KeyValueRow("Max Drawdown", "-${"%.2f".format(perf.maxDrawdown)} $currency", LossCrimson)
-        KeyValueRow("Streaks (W / L)", "${prog.maxWinStreak} / ${prog.maxLossStreak}")
-    }
-}
-
-@Composable
-private fun RiskStatusOverviewCard(uiState: JarvisUiState) {
-    val account = uiState.runtime.accountRuntime
-    val hasFault = uiState.runtime.activeFaultMessage != null
-    JarvisPanelCard(borderColor = if (hasFault) LossCrimson else ProfitEmerald.copy(alpha = 0.5f)) {
-        PanelHeader(
-            title = "Risk Status",
-            accent = if (hasFault) LossCrimson else ProfitEmerald
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = if (hasFault) Icons.Filled.Dangerous else Icons.Filled.CheckCircle,
-                contentDescription = "Risk status",
-                tint = if (hasFault) LossCrimson else ProfitEmerald,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = if (hasFault) "FAULT HALT ACTIVE" else "Risk Within Configured Limits",
-                style = MaterialTheme.typography.titleSmall,
-                color = if (hasFault) LossCrimson else ProfitEmerald,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        KeyValueRow("Margin Level", account?.let { "${"%.1f".format(it.marginLevelPct)}%" } ?: "-")
-        KeyValueRow("Max Aggregate Lots", "${"%.2f".format(uiState.riskConfig.maxAggregateLots)} lots")
-        KeyValueRow("Trailing Floor", uiState.activeBasket?.let {
-            if (it.trailingActivated) "+${"%.2f".format(it.protectedFloor)}" else "Pending (+${"%.2f".format(it.trailingActivationThreshold)})"
-        } ?: "No active basket")
-    }
-}
-
-@Composable
 private fun MarketIntelSummaryCard(
     m1: com.example.core.model.IndicatorSnapshot?,
     signal: com.example.core.model.SignalEvaluation?
@@ -510,7 +321,7 @@ private fun MarketIntelSummaryCard(
         KeyValueRow("Trend", m1?.regime?.label ?: "-")
         KeyValueRow("Structure", m1?.structure?.label ?: "-")
         KeyValueRow("Volatility", m1?.volatility?.label ?: "-")
-        KeyValueRow("Heuristic Alignment", signal?.let { "${it.heuristicAlignmentScore}% (Non-calibrated)" } ?: "-", JarvisCyan)
+        KeyValueRow("Heuristic Alignment", signal?.let { "${it.heuristicAlignmentScore}% (Rule-based)" } ?: "-", JarvisCyan)
     }
 }
 
@@ -555,21 +366,27 @@ private fun RecentActivityCard(uiState: JarvisUiState) {
 fun LiveTradingTab(
     uiState: JarvisUiState,
     onSelectTimeframe: (Timeframe) -> Unit,
-    onSimulateImpulse: (Double) -> Unit
+    onSimulateImpulse: (Double) -> Unit,
+    onSetTrendBias: (Double) -> Unit = {},
+    onToggleSpreadSpike: (Boolean) -> Unit = {},
+    onResetSimulation: () -> Unit = {}
 ) {
     val runtime = uiState.runtime
     val quote = runtime.latestQuote
     val m1 = runtime.latestSignal?.m1Snapshot
     val basket = uiState.activeBasket
     val currency = runtime.accountRuntime?.currency ?: uiState.riskConfig.confirmedCurrency
+    val liveFloatingPnl = basket?.netPnl ?: runtime.synchronizedPositions.sumOf { it.netPnl }
+    val positions = basket?.positions ?: runtime.synchronizedPositions
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(12.dp),
+            .padding(12.dp)
+            .testTag("live_trading_lazy_list"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Live Price & Spread Header
+        // Live Price & Spread + Real Floating PnL Header
         item {
             JarvisPanelCard(borderColor = GoldAmber.copy(alpha = 0.6f)) {
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -583,16 +400,20 @@ fun LiveTradingTab(
                                     color = GoldAmber
                                 )
                                 Text(
-                                    text = quote?.let { "%.2f".format(it.bid) } ?: "----.--",
+                                    text = quote?.let { "%.2f".format(it.bid) } ?: "0.00",
                                     style = MaterialTheme.typography.displaySmall,
                                     color = TextPrimary,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                             Column {
-                                KeyValueRow("Bid", quote?.let { "%.2f".format(it.bid) } ?: "-")
-                                KeyValueRow("Ask", quote?.let { "%.2f".format(it.ask) } ?: "-")
-                                KeyValueRow("Spread", quote?.let { "${it.spreadPoints} pts" } ?: "-", JarvisCyan)
+                                KeyValueRow("Bid / Ask", quote?.let { "%.2f / %.2f".format(it.bid, it.ask) } ?: "0.00 / 0.00")
+                                KeyValueRow("Spread", "${quote?.spreadPoints ?: 0} pts", JarvisCyan)
+                                KeyValueRow(
+                                    "Floating P/L",
+                                    "${"%+.2f".format(liveFloatingPnl)} $currency",
+                                    if (liveFloatingPnl >= 0) ProfitEmerald else LossCrimson
+                                )
                             }
                         }
                     } else {
@@ -608,7 +429,7 @@ fun LiveTradingTab(
                                     color = GoldAmber
                                 )
                                 Text(
-                                    text = quote?.let { "%.2f".format(it.bid) } ?: "----.--",
+                                    text = quote?.let { "%.2f".format(it.bid) } ?: "0.00",
                                     style = MaterialTheme.typography.displaySmall,
                                     color = TextPrimary,
                                     fontWeight = FontWeight.Bold
@@ -617,58 +438,125 @@ fun LiveTradingTab(
                             Spacer(Modifier.width(8.dp))
                             Column(
                                 horizontalAlignment = Alignment.End,
-                                modifier = Modifier.width(150.dp)
+                                modifier = Modifier.width(175.dp)
                             ) {
-                                KeyValueRow("Bid", quote?.let { "%.2f".format(it.bid) } ?: "-")
-                                KeyValueRow("Ask", quote?.let { "%.2f".format(it.ask) } ?: "-")
-                                KeyValueRow("Spread", quote?.let { "${it.spreadPoints} pts" } ?: "-", JarvisCyan)
+                                KeyValueRow("Bid / Ask", quote?.let { "%.2f / %.2f".format(it.bid, it.ask) } ?: "0.00 / 0.00")
+                                KeyValueRow("Spread", "${quote?.spreadPoints ?: 0} pts", JarvisCyan)
+                                KeyValueRow(
+                                    "Floating P/L",
+                                    "${"%+.2f".format(liveFloatingPnl)} $currency",
+                                    if (liveFloatingPnl >= 0) ProfitEmerald else LossCrimson
+                                )
                             }
-                        }
-                    }
-                }
-                if (runtime.connectionMode == ConnectionMode.SIMULATION) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "SIMULATION CONTROLS (Test Trailing & Adaptive TP Live)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = GoldAmber
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { onSimulateImpulse(1.50) },
-                            border = BorderStroke(1.dp, ProfitEmerald),
-                            modifier = Modifier.weight(1f).testTag("sim_impulse_up")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = "Simulate +1.50 impulse", tint = ProfitEmerald, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("+$1.50", color = ProfitEmerald, maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = { onSimulateImpulse(-1.50) },
-                            border = BorderStroke(1.dp, LossCrimson),
-                            modifier = Modifier.weight(1f).testTag("sim_impulse_down")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.TrendingDown, contentDescription = "Simulate -1.50 impulse", tint = LossCrimson, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("-$1.50", color = LossCrimson, maxLines = 1)
                         }
                     }
                 }
             }
         }
 
-        // Candlestick + EMA Chart
         item {
             CandlestickChartCard(
                 symbol = quote?.symbol ?: "XAUUSD",
                 chartSeries = runtime.chartSeries,
                 latestBid = quote?.bid,
-                onSelectTimeframe = onSelectTimeframe
+                onSelectTimeframe = onSelectTimeframe,
+                feedBadgeText = if (runtime.connectionMode == ConnectionMode.SIMULATION) "Simulated Live" else "MT5 Feed",
+                feedBadgeColor = if (runtime.connectionMode == ConnectionMode.SIMULATION) GoldAmber else ProfitEmerald
             )
         }
 
-        // Indicator Matrix
+        if (runtime.connectionMode == ConnectionMode.SIMULATION) {
+            item {
+                JarvisPanelCard(
+                    borderColor = GoldAmber.copy(alpha = 0.65f),
+                    modifier = Modifier.testTag("simulation_controls_card")
+                ) {
+                    PanelHeader(
+                        title = "Live Simulation Controls",
+                        accent = GoldAmber,
+                        trailing = { StatusPill(text = "DEMO ONLY", color = GoldAmber) }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Streaming live XAUUSD.c ticks every 1.5s. Trigger price moves, trend drifts, or spread spikes to test signals, trailing floors, and risk gates.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSimulateImpulse(1.50) },
+                            border = BorderStroke(1.dp, ProfitEmerald),
+                            modifier = Modifier.weight(1f).testTag("sim_impulse_up_button")
+                        ) {
+                            Text("+$1.50 Rally", color = ProfitEmerald, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { onSimulateImpulse(-1.50) },
+                            border = BorderStroke(1.dp, LossCrimson),
+                            modifier = Modifier.weight(1f).testTag("sim_impulse_down_button")
+                        ) {
+                            Text("-$1.50 Drop", color = LossCrimson, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSetTrendBias(0.22) },
+                            border = BorderStroke(1.dp, JarvisCyan),
+                            modifier = Modifier.weight(1f).testTag("sim_trend_bullish_button")
+                        ) {
+                            Text("Bull", color = JarvisCyan)
+                        }
+                        OutlinedButton(
+                            onClick = { onSetTrendBias(-0.22) },
+                            border = BorderStroke(1.dp, LossCrimson.copy(alpha = 0.8f)),
+                            modifier = Modifier.weight(1f).testTag("sim_trend_bearish_button")
+                        ) {
+                            Text("Bear", color = LossCrimson)
+                        }
+                        OutlinedButton(
+                            onClick = { onSetTrendBias(0.0) },
+                            border = BorderStroke(1.dp, PanelBorder),
+                            modifier = Modifier.weight(1f).testTag("sim_trend_flat_button")
+                        ) {
+                            Text("Chop", color = TextSecondary)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val spreadHigh = (quote?.spreadPoints ?: 0) > uiState.riskConfig.maxSpreadPoints
+                        OutlinedButton(
+                            onClick = { onToggleSpreadSpike(!spreadHigh) },
+                            border = BorderStroke(1.dp, if (spreadHigh) ProfitEmerald else GoldAmber),
+                            modifier = Modifier.weight(1f).testTag("sim_spread_spike_button")
+                        ) {
+                            Text(
+                                if (spreadHigh) "Normalize Spread" else "Spread Spike",
+                                color = if (spreadHigh) ProfitEmerald else GoldAmber
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onResetSimulation,
+                            border = BorderStroke(1.dp, PanelBorder),
+                            modifier = Modifier.weight(1f).testTag("sim_reset_button")
+                        ) {
+                            Text("Reset Sim", color = TextPrimary)
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             JarvisPanelCard {
                 PanelHeader(title = "Execution Indicators (${runtime.selectedChartTimeframe.label} / M1 Closed)")
@@ -683,32 +571,33 @@ fun LiveTradingTab(
             }
         }
 
-        // Basket Positions Live Feed
         item {
-            JarvisPanelCard(borderColor = if (basket != null) JarvisCyan else PanelBorder) {
+            JarvisPanelCard(borderColor = if (positions.isNotEmpty()) JarvisCyan else PanelBorder) {
                 PanelHeader(
-                    title = "Active Basket Positions",
+                    title = "Active Positions & Floating P/L",
                     trailing = {
                         StatusPill(
-                            text = basket?.let { "${it.positionCount} Open" } ?: "0 Open",
-                            color = if (basket != null) ProfitEmerald else TextMuted
+                            text = "${positions.size} Open • ${"%+.2f".format(liveFloatingPnl)} $currency",
+                            color = if (liveFloatingPnl >= 0 && positions.isNotEmpty()) ProfitEmerald else if (liveFloatingPnl < 0) LossCrimson else TextMuted
                         )
                     }
                 )
                 Spacer(Modifier.height(8.dp))
-                if (basket == null) {
-                    Text("No open basket positions.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-                } else {
-                    KeyValueRow("Aggregate Basket P/L", "${"%+.2f".format(basket.netPnl)} $currency", if (basket.netPnl >= 0) ProfitEmerald else LossCrimson)
+                if (positions.isEmpty()) {
+                    Text("No open positions on connected account.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                } else if (basket != null) {
+                    KeyValueRow("Aggregate Basket Floating P/L", "${"%+.2f".format(basket.netPnl)} $currency", if (basket.netPnl >= 0) ProfitEmerald else LossCrimson)
                     KeyValueRow("High-Water Profit", "${"%+.2f".format(basket.highWaterProfit)} $currency", JarvisCyan)
                     KeyValueRow("Active Stop Threshold", "${"%+.2f".format(basket.activeStopThreshold)} $currency", if (basket.trailingActivated) ProfitBright else LossCrimson)
                     KeyValueRow("Adaptive Target", "+${"%.2f".format(basket.adaptiveTarget)} $currency", GoldAmber)
+                } else {
+                    KeyValueRow("Synchronized Floating P/L", "${"%+.2f".format(liveFloatingPnl)} $currency", if (liveFloatingPnl >= 0) ProfitEmerald else LossCrimson)
                 }
             }
         }
 
-        if (basket != null) {
-            items(basket.positions, key = { it.ticket }) { pos ->
+        if (positions.isNotEmpty()) {
+            items(positions, key = { it.ticket }) { pos ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -719,7 +608,7 @@ fun LiveTradingTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "#${pos.ticket}  ${pos.symbol}  ${pos.direction.name}",
                             style = MaterialTheme.typography.titleSmall,
@@ -745,10 +634,16 @@ fun LiveTradingTab(
 }
 
 @Composable
-fun MarketIntelligenceTab(uiState: JarvisUiState) {
-    val signal = uiState.runtime.latestSignal
+fun MarketIntelligenceTab(
+    uiState: JarvisUiState,
+    onExecuteAcceptedSignal: () -> Unit = {},
+    onCancelPendingSignal: () -> Unit = {}
+) {
+    val runtime = uiState.runtime
+    val signal = runtime.latestSignal
     val m1 = signal?.m1Snapshot
-    val adaptive = uiState.runtime.lastAdaptiveAssessment
+    val adaptive = runtime.lastAdaptiveAssessment
+    val lifecycle = runtime.executionLifecycleState
 
     LazyColumn(
         modifier = Modifier
@@ -790,7 +685,7 @@ fun MarketIntelligenceTab(uiState: JarvisUiState) {
                         .padding(10.dp)
                 ) {
                     Text(
-                        text = "Heuristic Alignment Score: ${signal?.heuristicAlignmentScore ?: 0}/100. Note: This is a deterministic rule-alignment heuristic, not a statistically calibrated probability.",
+                        text = "Heuristic Alignment Score: ${signal?.heuristicAlignmentScore ?: 0}/100. Deterministic rule-alignment indicator across M1/M5/M15.",
                         style = MaterialTheme.typography.labelSmall,
                         color = ElectricBlue
                     )
@@ -800,7 +695,7 @@ fun MarketIntelligenceTab(uiState: JarvisUiState) {
 
         item {
             JarvisPanelCard {
-                PanelHeader(title = "Signal Confirmation Breakdown")
+                PanelHeader(title = "Signal Confirmation & Execution State")
                 Spacer(Modifier.height(8.dp))
                 if (signal == null) {
                     Text("Waiting for candle analysis...", style = MaterialTheme.typography.bodySmall, color = TextMuted)
@@ -810,11 +705,45 @@ fun MarketIntelligenceTab(uiState: JarvisUiState) {
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = if (signal.accepted) "DECISION: ACCEPTED" else "DECISION: REJECTED / WAIT",
+                        text = if (signal.accepted) "SIGNAL: VALIDATED" else "SIGNAL: REJECTED / WAIT",
                         style = MaterialTheme.typography.titleSmall,
                         color = if (signal.accepted) ProfitEmerald else GoldAmber,
                         fontWeight = FontWeight.Bold
                     )
+                    Text(
+                        text = "EXECUTION STATUS: ${lifecycle.label}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = when (lifecycle) {
+                            ExecutionLifecycleState.EXECUTED -> ProfitBright
+                            ExecutionLifecycleState.PARTIALLY_EXECUTED, ExecutionLifecycleState.SUBMITTING -> JarvisCyan
+                            ExecutionLifecycleState.FAILED, ExecutionLifecycleState.REJECTED -> LossCrimson
+                            else -> GoldAmber
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                    runtime.lastExecutionDiagnostic?.let { diag ->
+                        Spacer(Modifier.height(4.dp))
+                        Text("Diagnostic: $diag", style = MaterialTheme.typography.bodySmall, color = LossCrimson)
+                    }
+                    if (runtime.activeSignalForExecution?.accepted == true && lifecycle == ExecutionLifecycleState.ACCEPTED) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onExecuteAcceptedSignal,
+                                colors = ButtonDefaults.buttonColors(containerColor = JarvisCyan, contentColor = ObsidianBg),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Execute in MT5", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = onCancelPendingSignal,
+                                border = BorderStroke(1.dp, GoldAmber)
+                            ) {
+                                Text("Cancel", color = GoldAmber)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
                     signal.reasons.forEach { reason ->
                         Text("• $reason", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }

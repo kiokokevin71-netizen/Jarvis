@@ -133,6 +133,32 @@ interface JarvisDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertVoiceEvent(event: VoiceEventEntity)
 
+    @Query("SELECT * FROM alert_feedback_settings WHERE id = 1")
+    fun observeAlertFeedbackSettings(): Flow<AlertFeedbackSettingsEntity?>
+
+    @Query("SELECT * FROM alert_feedback_settings WHERE id = 1")
+    suspend fun getAlertFeedbackSettings(): AlertFeedbackSettingsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAlertFeedbackSettings(settings: AlertFeedbackSettingsEntity)
+
+    @Query("SELECT * FROM alert_dispatch_events ORDER BY timestampMs DESC, id DESC LIMIT 120")
+    fun observeAlertDispatchEvents(): Flow<List<AlertDispatchEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAlertDispatchEvent(event: AlertDispatchEntity)
+
+    @Query("SELECT * FROM execution_attempts ORDER BY timestampMs DESC, id DESC LIMIT 120")
+    fun observeExecutionAttempts(): Flow<List<ExecutionAttemptEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExecutionAttempt(attempt: ExecutionAttemptEntity)
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM execution_attempts WHERE (signalId = :signalId OR basketId = :basketId) AND lifecycleState IN ('EXECUTED', 'PARTIALLY_EXECUTED', 'SUBMITTING'))"
+    )
+    suspend fun hasSuccessfulOrInFlightExecution(signalId: String, basketId: String): Boolean
+
     @Transaction
     suspend fun persistOpenedBasketTransaction(
         basket: ActiveBasketEntity,

@@ -154,17 +154,28 @@ class RiskEngine {
         )
         if (!basketSlotFree) rejections.add("Active basket or position count limit reached")
 
-        // 11. Aggregate lot size
+        // 11. Aggregate lot size & broker/bridge volume constraints
+        val spec = accountInfo?.symbolSpec
+        val effectiveMaxLotPerPos = minOf(spec?.volumeMax ?: 10.0, 0.10)
+        val minLotPerPos = spec?.volumeMin ?: 0.01
+        val stepLot = (spec?.volumeStep ?: 0.01).coerceAtLeast(0.001)
+        val remainder = kotlin.math.abs((riskConfig.lotPerPosition - minLotPerPos) / stepLot - kotlin.math.round((riskConfig.lotPerPosition - minLotPerPos) / stepLot))
+        val lotPerPosValid = riskConfig.lotPerPosition >= minLotPerPos - 1e-6 &&
+            riskConfig.lotPerPosition <= effectiveMaxLotPerPos + 1e-6 &&
+            remainder <= 1e-4
+        val slippageValid = riskConfig.maxSlippagePoints in 1..100
         val aggregateLots = requestedPositionCount * riskConfig.lotPerPosition
-        val lotsOk = aggregateLots <= riskConfig.maxAggregateLots + 1e-6
+        val lotsOk = aggregateLots <= riskConfig.maxAggregateLots + 1e-6 && lotPerPosValid && slippageValid
         gates.add(
             ConfirmationCheck(
                 "Max Aggregate Lots",
                 lotsOk,
-                "${"%.2f".format(aggregateLots)} / ${"%.2f".format(riskConfig.maxAggregateLots)} lots"
+                "${"%.2f".format(aggregateLots)} / ${"%.2f".format(riskConfig.maxAggregateLots)} lots (pos=${"%.2f".format(riskConfig.lotPerPosition)}, step=$stepLot, maxPosLot=${"%.2f".format(effectiveMaxLotPerPos)}, slip=${riskConfig.maxSlippagePoints})"
             )
         )
-        if (!lotsOk) rejections.add("Aggregate lot size ${"%.2f".format(aggregateLots)} exceeds limit")
+        if (!lotPerPosValid) rejections.add("Lot per position (${riskConfig.lotPerPosition}) violates broker/bridge bounds [$minLotPerPos..$effectiveMaxLotPerPos step $stepLot]")
+        if (!slippageValid) rejections.add("Max slippage (${riskConfig.maxSlippagePoints} pts) outside bridge bounds [1..100]")
+        if (aggregateLots > riskConfig.maxAggregateLots + 1e-6) rejections.add("Aggregate lot size ${"%.2f".format(aggregateLots)} exceeds limit")
 
         // 12. Equity floor, daily loss limit, peak-to-trough drawdown, and margin floor
         val equityOk = accountInfo != null && accountInfo.equity > effectiveEquityFloor

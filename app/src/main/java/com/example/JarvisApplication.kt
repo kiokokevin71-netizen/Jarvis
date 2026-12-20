@@ -1,6 +1,9 @@
 package com.example
 
 import android.app.Application
+import com.example.alerts.AndroidAudioCuePlayer
+import com.example.alerts.AndroidHapticFeedbackPlayer
+import com.example.alerts.JarvisAlertDispatcher
 import com.example.engine.DailyReportGenerator
 import com.example.engine.TradingCoordinator
 import com.example.persistence.JarvisDatabase
@@ -25,12 +28,16 @@ class JarvisAppContainer(application: Application) {
     val repository = JarvisRepository(database.jarvisDao(), cipher)
     private val ttsSynthesizer = AndroidTtsSpeechSynthesizer(application)
     val voiceAssistant = JarvisVoiceAssistant(repository, ttsSynthesizer)
+    private val audioCuePlayer = AndroidAudioCuePlayer(application)
+    private val hapticFeedbackPlayer = AndroidHapticFeedbackPlayer(application)
+    val alertDispatcher = JarvisAlertDispatcher(repository, audioCuePlayer, hapticFeedbackPlayer)
     val dailyReportGenerator = DailyReportGenerator(repository)
 
     val coordinator: TradingCoordinator = TradingCoordinator(
         repository = repository,
         dailyReportGenerator = dailyReportGenerator,
         voiceAssistant = voiceAssistant,
+        alertDispatcher = alertDispatcher,
         onExecutionServiceStateChange = { authorizedActive, _, statusLabel ->
             applicationScope.launch {
                 val hasOpenBasket = repository.getActiveBasketSnapshot() != null
@@ -52,11 +59,18 @@ class JarvisAppContainer(application: Application) {
             applicationScope.launch {
                 coordinator.initializeOnStartup()
                 while (isActive) {
-                    val intervalSec = runCatching {
-                        repository.riskConfig.first().scanIntervalSeconds
-                    }.getOrDefault(5).coerceIn(2, 30)
-                    delay(intervalSec * 1000L)
-                    coordinator.runAutonomousCycle(advanceSimulatedMarket = true)
+                    val isSim = coordinator.state.value.connectionMode == com.example.core.model.ConnectionMode.SIMULATION
+                    val delayMs = if (isSim) {
+                        1500L
+                    } else {
+                        val intervalSec = runCatching {
+                            repository.riskConfig.first().scanIntervalSeconds
+                        }.getOrDefault(5).coerceIn(2, 30)
+                        intervalSec * 1000L
+                    }
+                    delay(delayMs)
+                    val stillSim = coordinator.state.value.connectionMode == com.example.core.model.ConnectionMode.SIMULATION
+                    coordinator.runAutonomousCycle(advanceSimulatedMarket = stillSim)
                 }
             }
         }
